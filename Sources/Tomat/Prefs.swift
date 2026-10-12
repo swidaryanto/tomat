@@ -1,29 +1,16 @@
 import Foundation
 
-/// The three window variants (View menu, ⌃1–⌃3).
-enum WindowLayout: String, CaseIterable, Identifiable {
-    case timer, timerList, list
+/// What the main window shows. Not a user setting: focus mode picks it automatically.
+/// `.focus` while a focus session runs (timer + "Now / Up next" strip, or the mini strip when shrunk),
+/// `.tasks` otherwise (timer + task list).
+@MainActor
+enum WindowLayout: Equatable {
+    case focus, tasks
 
-    var id: String { rawValue }
+    /// Dev only: snapshots force a state instead of starting the real timer.
+    nonisolated(unsafe) static var forced: WindowLayout?
 
-    var title: String {
-        switch self {
-        case .timer: "Timer"
-        case .timerList: "Timer + List"
-        case .list: "List"
-        }
-    }
-
-    /// ⌃1 / ⌃2 / ⌃3
-    var shortcut: String {
-        switch self {
-        case .timer: "1"
-        case .timerList: "2"
-        case .list: "3"
-        }
-    }
-
-    static var current: WindowLayout { WindowLayout(rawValue: Pref.string(Pref.layout)) ?? .timerList }
+    static var current: WindowLayout { forced ?? (PomodoroTimer.shared.isFocusing ? .focus : .tasks) }
 }
 
 /// UserDefaults keys shared by @AppStorage in views and plain reads in the model.
@@ -43,9 +30,8 @@ enum Pref {
     static let menuBarTask = "menuBarShowsTask"
     static let floatOnTop = "floatOnTop"         // "never" | "running" | "always"
     static let tasks = "tasks"
-    static let layout = "windowLayout"          // WindowLayout raw value
-    static let timerSize = "timerWindowSize"    // "w,h" the user last resized the timer-only window to
-    static let listSize = "listWindowSize"      // "w,h" for the two list layouts
+    static let focusSize = "focusWindowSize"    // "w,h" the user last gave the window while focusing
+    static let listSize = "listWindowSize"      // "w,h" with the task list showing
 
     /// Registered defaults are what plain reads return before the user changes anything.
     /// Keep them in sync with the @AppStorage defaults in the views.
@@ -59,7 +45,6 @@ enum Pref {
             hotkey: HotkeyPreset.ctrlOptSpace.rawValue,
             menuBarTask: true,
             floatOnTop: "running",
-            layout: WindowLayout.timerList.rawValue,
         ])
     }
 

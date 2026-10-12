@@ -81,6 +81,10 @@ final class PomodoroTimer {
     var isRunning: Bool { segmentStart != nil }
     var isActive: Bool { isRunning || elapsed > 0 }
     var progress: Double { duration > 0 ? min(1, elapsed / duration) : 0 }
+    /// Focus mode: the task list folds away while a focus session runs.
+    var isFocusing: Bool { isRunning && phase == .focus }
+    /// 1...4: which focus session of the current long-break cycle this is.
+    var sessionInCycle: Int { completedFocus % 4 + 1 }
 
     var openTasks: [TaskItem] { tasks.filter { !$0.done } }
     var doneTasks: [TaskItem] { tasks.filter(\.done) }

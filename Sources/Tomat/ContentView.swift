@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The main window in one of three layouts (Timer, Timer + List, List).
+/// The main window. Focus mode: timer + task list normally; while a focus session runs the list
+/// folds away to a "Now / Up next" strip (or, when the window is shrunk, the mini strip).
 struct ContentView: View {
     static let listWidth: CGFloat = 362
     static let timerWidth: CGFloat = 280
@@ -8,28 +9,19 @@ struct ContentView: View {
     static let listDefaultHeight: CGFloat = 537
     static let listMinSize = CGSize(width: 320, height: 300)
 
-    /// Default window size per layout (the timer's height is measured from its content).
-    static func size(for layout: WindowLayout) -> CGSize {
-        switch layout {
-        case .timer: CGSize(width: timerWidth, height: 0)
-        case .timerList, .list: CGSize(width: listWidth, height: listDefaultHeight)
-        }
-    }
-
     @Environment(PomodoroTimer.self) private var timer
     @AppStorage(Pref.theme) private var themeID = "midnight"
-    @AppStorage(Pref.layout) private var layoutID = WindowLayout.timerList.rawValue
     @AppStorage(Pref.clickSound) private var clickSound = true
     @State private var adding = false
     @State private var listCrowded = false
 
     private var theme: Theme { Theme.named(themeID) }
-    private var layout: WindowLayout { WindowLayout(rawValue: layoutID) ?? .timerList }
+    private var layout: WindowLayout { WindowLayout.current }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             switch layout {
-            case .timer:
+            case .focus:
                 if WindowState.shared.isMini {
                     // Shrunk below the full device: compact strip filling the whole window
                     // (title bar buttons are hidden in this state).
@@ -37,42 +29,34 @@ struct ContentView: View {
                         .padding(5)
                         .ignoresSafeArea()
                 } else {
-                    DeviceView(theme: theme, tall: true)
-                        .padding(.horizontal, 12)
-                        .padding(.top, -2) // title bar is 38pt (compact toolbar); device starts 36pt down
-                        .padding(.bottom, 12)
-                        .frame(maxHeight: .infinity)
+                    FocusLayout(theme: theme)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .transition(.opacity)
                 }
 
-            case .timerList:
+            case .tasks:
                 VStack(spacing: 0) {
                     DeviceView(theme: theme)
                         .padding(.horizontal, 15)
-                        .padding(.top, -2)
+                        .padding(.top, -2) // title bar is 38pt (compact toolbar); device starts 36pt down
                     TaskListView(theme: theme, adding: $adding, crowded: $listCrowded)
                         .padding(.top, 14)
                         .frame(maxHeight: .infinity, alignment: .top)
                     toolbar
                 }
-
-            case .list:
-                VStack(spacing: 0) {
-                    TaskListView(theme: theme, adding: $adding, crowded: $listCrowded)
-                        .padding(.top, -6)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                    toolbar
-                }
+                .transition(.opacity)
             }
 
             MoreMenu(theme: theme)
-                .opacity(WindowState.shared.isMini && layout == .timer ? 0 : 1)
+                .opacity(WindowState.shared.isMini && layout == .focus ? 0 : 1)
                 .padding(.top, 9) // centered on the traffic lights (19pt)
                 .padding(.trailing, 14)
                 .ignoresSafeArea(edges: .top) // sits in the title bar, across from the traffic lights
         }
         // Fluid: fills whatever size the user drags the window to (minimums are set on the window).
-        .frame(minWidth: layout == .timer ? (WindowState.shared.isMini ? 0 : Self.timerWidth) : Self.listMinSize.width,
+        .frame(minWidth: layout == .focus ? (WindowState.shared.isMini ? 0 : Self.timerWidth) : Self.listMinSize.width,
                maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeInOut(duration: 0.25), value: layout)
         // A background (not a ZStack layer) so the timer-only window can size to its content.
         .background(theme.panel.ignoresSafeArea()) // also behind the transparent title bar
         .preferredColorScheme(theme.isDark ? .dark : .light)
@@ -153,26 +137,53 @@ struct ContentView: View {
     }
 }
 
-/// "•••" in the title bar: Show… layouts plus timer actions that don't need a permanent button.
+/// Focus mode's window: the timer device with a strip under it — which session of the cycle,
+/// and the next task — instead of the list. Pause (or finish) and the list comes back.
+struct FocusLayout: View {
+    @Environment(PomodoroTimer.self) private var timer
+    let theme: Theme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DeviceView(theme: theme, tall: true)
+                .padding(.horizontal, 12)
+                .padding(.top, -2) // title bar is 38pt (compact toolbar); device starts 36pt down
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    Circle().fill(Color(red: 0.89, green: 0.27, blue: 0.20)).frame(width: 7, height: 7)
+                    Text("Focusing").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.inkDim)
+                    Spacer()
+                    Text("Session \(timer.sessionInCycle) of 4").font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.inkDim)
+                }
+                if let next = upNext {
+                    HStack(spacing: 6) {
+                        Text("Up next").font(.system(size: 12)).foregroundStyle(theme.inkDim)
+                        Text(next).font(.system(size: 12, weight: .medium)).foregroundStyle(theme.ink).lineLimit(1)
+                    }
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 12)
+            .padding(.bottom, 14)
+            .help("Pause to see all your tasks")
+        }
+    }
+
+    /// The first open task after the one on the timer.
+    private var upNext: String? {
+        timer.openTasks.first { $0.id != timer.activeTaskID }?.title
+    }
+}
+
+/// "•••" in the title bar: timer actions that don't need a permanent button.
 private struct MoreMenu: View {
     @Environment(PomodoroTimer.self) private var timer
-    @AppStorage(Pref.layout) private var layoutID = WindowLayout.timerList.rawValue
     let theme: Theme
 
     var body: some View {
         Menu {
-            Section("Show…") {
-                ForEach(WindowLayout.allCases) { layout in
-                    Toggle(layout.title, isOn: Binding(
-                        get: { layoutID == layout.rawValue },
-                        set: { _ in
-                            layoutID = layout.rawValue
-                        }
-                    ))
-                    .keyboardShortcut(KeyEquivalent(Character(layout.shortcut)), modifiers: .control)
-                }
-            }
-            Divider()
             Button("Reset Timer") { timer.reset() }
             Button("Focus") { timer.select(.focus) }
             Button("Short Break") { timer.select(.shortBreak) }

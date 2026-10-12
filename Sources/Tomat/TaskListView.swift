@@ -160,6 +160,8 @@ private struct TaskRow: View {
 
     var body: some View {
         let active = item.id == timer.activeTaskID
+        // Snapshot mode shows the first task as if hovered, to check its look.
+        let showControls = hovering || (Snapshot.isActive && item.id == timer.openTasks.first?.id)
         HStack(spacing: ListMetrics.gap) {
             Button {
                 timer.toggleDone(item)
@@ -181,11 +183,15 @@ private struct TaskRow: View {
             Spacer(minLength: 8)
 
             if !item.done {
-                // Snapshot mode shows the first task's chip as if hovered, to check its look.
-                DurationMenu(item: item, theme: theme,
-                             showControls: hovering || (Snapshot.isActive && item.id == timer.openTasks.first?.id))
+                DurationMenu(item: item, theme: theme, showControls: showControls)
+            }
+            // Only on hover: the pips sit at the right edge otherwise and slide over to make room.
+            if showControls {
+                DeleteButton(theme: theme) { timer.deleteTask(item) }
+                    .transition(.opacity.combined(with: .move(edge: .trailing)))
             }
         }
+        .animation(.easeOut(duration: 0.15), value: showControls)
         .padding(.leading, ListMetrics.inner)
         .padding(.trailing, ListMetrics.inner - 7) // chip has 7pt padding: its box lines up with the header badge
         .frame(height: ListMetrics.rowHeight)
@@ -212,12 +218,36 @@ private struct TaskRow: View {
 }
 
 /// "25:00 ⌄" chip: pick a time box for the task.
+/// Bin shown on a hovered row; turns red under the pointer. Deletes right away (like the context menu).
+private struct DeleteButton: View {
+    let theme: Theme
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "trash")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(hovering ? Color(red: 0.89, green: 0.27, blue: 0.20) : theme.inkDim)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(hovering ? Color(red: 0.89, green: 0.27, blue: 0.20).opacity(0.12) : .clear))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Delete task")
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Duration as tomato pips: one per 25-minute Pomodoro (a faded one for a part), plus a short label.
+/// Click for preset durations.
 private struct DurationMenu: View {
     @Environment(PomodoroTimer.self) private var timer
     let item: TaskItem
     let theme: Theme
     var showControls = false
     private let choices = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120]
+    private static let tomato = Color(red: 0.89, green: 0.27, blue: 0.20)
 
     var body: some View {
         Menu {
@@ -229,30 +259,35 @@ private struct DurationMenu: View {
                 }
             }
         } label: {
-            // The ⌄ always has its slot (shown on hover), so the outlined chip
-            // sits fully inside the row and nothing shifts when it appears.
-            HStack(spacing: 5) {
-                Text(formatClock(TimeInterval(item.minutes * 60)))
-                    .monospacedDigit()
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.ink.opacity(0.9))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(theme.inkDim)
-                    .opacity(showControls ? 1 : 0)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(theme.inkDim.opacity(showControls ? 0.45 : 0), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
+            pips.contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+
+    private var pips: some View {
+        let full = item.minutes / 25
+        let partial = item.minutes % 25 > 0
+        let shown = min(full + (partial ? 1 : 0), 5) // long tasks stop at five
+        return HStack(spacing: 6) {
+            HStack(spacing: 3) {
+                ForEach(0..<shown, id: \.self) { i in
+                    Circle()
+                        .fill(Self.tomato.opacity(i < full ? 1 : 0.35))
+                        .frame(width: 8, height: 8)
+                }
+            }
+            Text(formatPlanned(item.minutes))
+                .monospacedDigit()
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.inkDim)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(theme.chip.opacity(showControls ? 1.8 : 0)))
+        .help("\(item.minutes) min · \(full) Pomodoro\(full == 1 ? "" : "s")\(partial ? " and a bit" : "")")
     }
 }
 

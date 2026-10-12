@@ -19,6 +19,7 @@ enum Snapshot {
 
     static func runIfRequested() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count { renderSettingsPages(to: args[i + 1]) }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let dir = URL(fileURLWithPath: args[i + 1])
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -31,18 +32,18 @@ enum Snapshot {
             TaskItem(title: "Vitamin", minutes: 5, done: true),
         ])
         for theme in Theme.all {
-            for layout in WindowLayout.allCases {
+            for (layout, name) in [(WindowLayout.tasks, "tasks"), (.focus, "focus")] {
                 override(Pref.theme, theme.id)
-                override(Pref.layout, layout.rawValue)
-                let size = ContentView.size(for: layout)
+                WindowLayout.forced = layout
                 let view = ContentView()
                     .environment(PomodoroTimer.shared)
-                    .frame(width: size.width, height: layout == .timer ? nil : size.height - 28) // timer: natural height
+                    .frame(width: ContentView.listWidth,
+                           height: layout == .focus ? nil : ContentView.listDefaultHeight - 28) // focus: natural height
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 2
                 if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                    let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try? png.write(to: dir.appendingPathComponent("\(theme.id)-\(layout.rawValue).png"))
+                    try? png.write(to: dir.appendingPathComponent("\(theme.id)-\(name).png"))
                 }
             }
         }
@@ -75,7 +76,7 @@ enum Snapshot {
         }
 
         // Mini timer strip ("tuck it in the corner") per theme.
-        override(Pref.layout, WindowLayout.timer.rawValue)
+        WindowLayout.forced = .focus
         WindowState.shared.isMini = true
         for theme in Theme.all {
             override(Pref.theme, theme.id)
@@ -93,15 +94,15 @@ enum Snapshot {
         // One enlarged example per fluid layout, to check scaling.
         for themeID in ["midnight", "radio"] {
         override(Pref.theme, themeID)
-        for (layout, size) in [(WindowLayout.timer, CGSize(width: 460, height: 560)),
-                               (WindowLayout.timerList, CGSize(width: 520, height: 760))] {
-            override(Pref.layout, layout.rawValue)
+        for (layout, name, size) in [(WindowLayout.focus, "focus", CGSize(width: 460, height: 560)),
+                                     (.tasks, "tasks", CGSize(width: 520, height: 760))] {
+            WindowLayout.forced = layout
             let renderer = ImageRenderer(content: ContentView().environment(PomodoroTimer.shared)
                 .frame(width: size.width, height: size.height))
             renderer.scale = 1
             if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                try? png.write(to: dir.appendingPathComponent("big-\(themeID)-\(layout.rawValue).png"))
+                try? png.write(to: dir.appendingPathComponent("big-\(themeID)-\(name).png"))
             }
         }
         }
@@ -110,5 +111,38 @@ enum Snapshot {
 }
 
 
+
+
+
+extension Snapshot {
+    /// Dev helper: `--settings-snapshot <dir>` renders each Settings page to a PNG and quits.
+    /// Drawn through a real (off-screen) window so AppKit-backed controls render, which ImageRenderer can't do.
+    static func renderSettingsPages(to path: String) {
+        let dir = URL(fileURLWithPath: path)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (appearance, suffix) in [(NSAppearance.Name.aqua, ""), (.darkAqua, "-dark")] {
+        for page in SettingsView.Page.allCases {
+            let host = NSHostingView(rootView: SettingsView(page: page).environment(PomodoroTimer.shared))
+            let size = host.fittingSize
+            let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: size.width, height: size.height),
+                                  styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.appearance = NSAppearance(named: appearance)
+            window.contentView = host
+            window.orderFrontRegardless()
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4)) // let SwiftUI settle
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?
+                    .write(to: dir.appendingPathComponent("settings-\(page.rawValue.lowercased())\(suffix).png"))
+            }
+            window.orderOut(nil)
+        }
+        }
+        exit(0)
+    }
+}
 
 

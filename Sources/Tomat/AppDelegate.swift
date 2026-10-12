@@ -26,10 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         watchTitleBarDoubleClicks()
         observeTimer()
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                AppDelegate.shared?.refreshChrome()
-                AppDelegate.shared?.applyLayoutIfChanged()
-            }
+            MainActor.assumeIsolated { AppDelegate.shared?.refreshChrome() }
         }
 
         HotKeyCenter.shared.onPress = {
@@ -83,7 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let controller = NSHostingController(rootView: SettingsView().environment(timer))
             let window = NSWindow(contentViewController: controller)
             window.title = "Tomat Settings"
-            window.styleMask = [.titled, .closable]
+            window.styleMask = [.titled, .closable, .fullSizeContentView]
+            window.titlebarAppearsTransparent = true // one continuous background with the page
+            window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
             window.center()
             settingsWindow = window
@@ -110,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false // red button just hides it
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        window.setContentSize(ContentView.size(for: .timerList))
+        window.setContentSize(NSSize(width: ContentView.listWidth, height: ContentView.listDefaultHeight))
 
         if !window.setFrameUsingName("TomatMain"), let anchor = statusItem.button?.window?.frame {
             // First launch: drop it just under the menu bar item.
@@ -126,9 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return window
     }
 
-    // MARK: - Layouts (Timer / Timer + List / List)
+    // MARK: - Focus mode (timer only while focusing, timer + tasks otherwise)
 
-    /// Smallest size the timer-only layout can show without clipping (measured per theme).
+    /// Smallest size the focus layout can show without clipping (measured per theme and width).
     private var timerNaturalSize = NSSize(width: ContentView.timerWidth, height: 353)
     /// Frame to go back to after a double-click "enlarge".
     private var enlargedFrom: NSRect?
@@ -136,49 +135,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// didn't stop the window collapsing to a title-bar strip).
     private var minimumSize = NSSize(width: 280, height: 353)
 
-    func setLayout(_ layout: WindowLayout) {
-        UserDefaults.standard.set(layout.rawValue, forKey: Pref.layout) // observer resizes the window
-    }
-
     private func applyLayoutIfChanged() {
         let look = (WindowLayout.current, Pref.string(Pref.theme))
-        guard appliedLook.map({ $0.layout != look.0 || $0.theme != look.1 }) ?? true else { return }
-        applyLayout()
+        guard let applied = appliedLook else { return applyLayout() }
+        guard applied.layout != look.0 || applied.theme != look.1 else { return }
+        // Folding the list away (or back) slides; a theme change just snaps.
+        applyLayout(animate: applied.layout != look.0)
     }
 
-    /// Every layout is fluid: drag any edge. Each layout restores the size the user last gave it,
+    /// Both layouts are fluid: drag any edge. Each restores the size the user last gave it,
     /// never smaller than what it needs. The top-left corner stays put when switching.
-    private func applyLayout() {
+    private func applyLayout(animate: Bool = false) {
         let layout = WindowLayout.current
         appliedLook = (layout, Pref.string(Pref.theme))
         enlargedFrom = nil
         let topLeft = NSPoint(x: mainWindow.frame.minX, y: mainWindow.frame.maxY)
+        let theme = Theme.named(Pref.string(Pref.theme))
 
         let titleBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
         let minSize: NSSize
         let defaultSize: NSSize
-        if layout == .timer {
-            // Measure the timer's *ideal* height with an off-window probe. (sizeThatFits with a
-            // huge proposal returns the proposal itself, which once made the window 10,000pt tall.)
-            let probe = NSHostingView(rootView: DeviceView(theme: Theme.named(Pref.string(Pref.theme)), tall: true)
-                .frame(width: ContentView.timerWidth - 24).environment(timer))
+        if layout == .focus {
+            // Keep the window's width; measure the device + focus strip's *ideal* height at that width
+            // with an off-window probe. (sizeThatFits with a huge proposal returns the proposal itself,
+            // which once made the window 10,000pt tall.)
+            let width = savedSize(for: .focus)?.width ?? mainWindow.frame.width
+            let probe = NSHostingView(rootView: FocusLayout(theme: theme)
+                .frame(width: max(width, ContentView.timerWidth)).environment(timer))
             timerNaturalSize = NSSize(width: ContentView.timerWidth,
-                                      height: min(probe.fittingSize.height, 900) + 8 + 12 + titleBar)
+                                      height: min(probe.fittingSize.height, 900) + titleBar)
             // Below the full device it becomes the mini strip, so the floor is the strip's size.
-            minSize = Self.miniMinSize(for: Theme.named(Pref.string(Pref.theme)))
-            defaultSize = timerNaturalSize
-        } else if layout == .timerList {
+            minSize = Self.miniMinSize(for: theme)
+            defaultSize = NSSize(width: width, height: timerNaturalSize.height)
+        } else {
             // Whole device + "TASKS" header + one task row + toolbar must stay visible.
-            let theme = Theme.named(Pref.string(Pref.theme))
             let device = NSHostingView(rootView: DeviceView(theme: theme)
                 .frame(width: ContentView.listWidth - 30).environment(timer)).fittingSize.height
             minSize = NSSize(width: ContentView.listMinSize.width,
                              height: titleBar + 8 + device + 14 + 28 + 6 + 36 + 70)
-            defaultSize = ContentView.size(for: layout)
-        } else {
-            // Header + a few rows + toolbar.
-            minSize = NSSize(width: ContentView.listMinSize.width, height: titleBar + 4 + 28 + 6 + 3 * 36 + 70)
-            defaultSize = ContentView.size(for: layout)
+            defaultSize = NSSize(width: ContentView.listWidth, height: ContentView.listDefaultHeight)
         }
         minimumSize = minSize
 
@@ -188,12 +183,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.contentMinSize = minSize
         mainWindow.minSize = minSize // content == frame here (full-size content view)
         mainWindow.contentMaxSize = NSSize(width: 4_000, height: 4_000)
-        mainWindow.setContentSize(size)
-        mainWindow.setFrameTopLeftPoint(topLeft)
+        let frame = NSRect(x: topLeft.x, y: topLeft.y - size.height, width: size.width, height: size.height)
+        mainWindow.setFrame(frame, display: true, animate: animate && mainWindow.isVisible)
         updateMiniState()
     }
 
-    private func sizeKey(for layout: WindowLayout) -> String { layout == .timer ? Pref.timerSize : Pref.listSize }
+    private func sizeKey(for layout: WindowLayout) -> String { layout == .focus ? Pref.focusSize : Pref.listSize }
 
     private func savedSize(for layout: WindowLayout) -> NSSize? {
         let parts = Pref.string(sizeKey(for: layout)).split(separator: ",").compactMap { Double($0) }
@@ -211,11 +206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// Never smaller than the layout needs, whatever edge is dragged.
-    /// Timer view: tall enough for the full device → it also needs the device's width.
+    /// Focus layout: tall enough for the full device → it also needs the device's width.
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         guard sender === mainWindow else { return frameSize }
         var minWidth = minimumSize.width
-        if WindowLayout.current == .timer, frameSize.height >= timerNaturalSize.height { minWidth = timerNaturalSize.width }
+        if WindowLayout.current == .focus, frameSize.height >= timerNaturalSize.height { minWidth = timerNaturalSize.width }
         return NSSize(width: max(frameSize.width, minWidth),
                       height: max(frameSize.height, minimumSize.height))
     }
@@ -225,10 +220,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         updateMiniState()
     }
 
-    /// Mini strip when the timer window is shorter than the full device; it hides the
+    /// Mini strip when the focus window is shorter than the full device; it hides the
     /// traffic lights so the strip is all you see (they come back when it grows).
     private func updateMiniState() {
-        let mini = WindowLayout.current == .timer && mainWindow.frame.height < timerNaturalSize.height - 0.5
+        let mini = WindowLayout.current == .focus && mainWindow.frame.height < timerNaturalSize.height - 0.5
         guard WindowState.shared.isMini != mini else { return }
         WindowState.shared.isMini = mini
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -253,7 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         guard let screen = (mainWindow.screen ?? NSScreen.main)?.visibleFrame else { return }
         let target: NSSize
-        if WindowLayout.current == .timer {
+        if WindowLayout.current == .focus {
             // Keep the device's proportions; fill most of the screen height.
             let height = screen.height * 0.75
             target = NSSize(width: height * timerNaturalSize.width / timerNaturalSize.height, height: height)
@@ -283,11 +278,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 return nil
             }
         }
-    }
-
-    @objc private func layoutMenuItem(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let layout = WindowLayout(rawValue: id) else { return }
-        setLayout(layout)
     }
 
     // MARK: - Menu bar item
@@ -347,6 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func refreshChrome() {
         updateStatusButton()
+        applyLayoutIfChanged() // focus mode: fold the list away while a focus session runs
 
         let float = Pref.string(Pref.floatOnTop)
         mainWindow.level = (float == "always" || (float == "running" && timer.isRunning)) ? .floating : .normal
@@ -391,14 +382,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         main.addItem(submenuItem(edit))
 
-        let view = NSMenu(title: "View")
-        for layout in WindowLayout.allCases {
-            let item = view.addItem(withTitle: layout.title, action: #selector(layoutMenuItem(_:)), keyEquivalent: layout.shortcut)
-            item.keyEquivalentModifierMask = .control
-            item.representedObject = layout.rawValue
-            item.target = self
-        }
-        main.addItem(submenuItem(view))
 
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

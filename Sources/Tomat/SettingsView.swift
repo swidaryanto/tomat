@@ -1,129 +1,129 @@
 import SwiftUI
 
+/// A segmented switch between four short pages, and the page underneath.
+/// The window shows "Tomat Settings" in its (transparent) title bar, so there's no header here.
 struct SettingsView: View {
-    private enum Tab: String, CaseIterable {
-        case general = "General", themes = "Themes"
-        var icon: String { self == .general ? "gearshape" : "paintbrush" }
+    enum Page: String, CaseIterable, Identifiable {
+        case timer = "Timer", sounds = "Sounds", themes = "Themes", general = "General"
+        var id: String { rawValue }
     }
 
-    @State private var tab = Tab.general
+    @State private var page: Page
+
+    init(page: Page = .timer) { _page = State(initialValue: page) }
 
     var body: some View {
-        // One continuous background: icon tabs on top, content underneath, no boxed panel.
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(Tab.allCases, id: \.self) { t in
-                    Button { tab = t } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: t.icon).font(.system(size: 18))
-                            Text(t.rawValue).font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundStyle(tab == t ? Color.accentColor : .secondary)
-                        .frame(width: 72, height: 50)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(tab == t ? Color.primary.opacity(0.08) : .clear)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.vertical, 8)
+            PageTabs(selection: $page)
+                .padding(.horizontal, 20)
+                .padding(.top, 6) // just under the title bar
 
-            switch tab {
-            case .general: GeneralSettings()
+            switch page {
+            case .timer: SettingsForm { TimerSection() }
+            case .sounds: SettingsForm { VolumeSection(); ChimeSection() }
             case .themes: ThemeSettings()
+            case .general: SettingsForm { GeneralSection() }
             }
         }
-        .frame(width: 480, height: 620)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: 480, height: 392) // fits the tallest form page (Sounds); Themes scrolls
+        // White in light mode, near-black in dark (like System Settings); the form cards sit on it in grey.
+        .background(Color(nsColor: .controlBackgroundColor))
     }
 }
 
-private struct GeneralSettings: View {
-    @Environment(PomodoroTimer.self) private var timer
+/// Tabs in a light track; the selected one fills with the accent color, like System Settings.
+private struct PageTabs: View {
+    @Binding var selection: SettingsView.Page
+
+    var body: some View {
+        let pages = SettingsView.Page.allCases
+        HStack(spacing: 0) {
+            ForEach(Array(pages.enumerated()), id: \.element) { i, page in
+                let selected = page == selection
+                // Hairline between two unselected tabs only.
+                if i > 0 {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.15))
+                        .frame(width: 1, height: 14)
+                        .opacity(selected || pages[i - 1] == selection ? 0 : 1)
+                }
+                Button { selection = page } label: {
+                    Text(page.rawValue)
+                        .font(.system(size: 13))
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(selected ? Color.accentColor : .clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.07)))
+    }
+}
+
+/// Grouped form on the window background, shared by every page.
+private struct SettingsForm<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        Form { content }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+    }
+}
+
+private struct GeneralSection: View {
     @AppStorage(Pref.hotkey) private var hotkey = HotkeyPreset.ctrlOptSpace.rawValue
     @AppStorage(Pref.menuBarTask) private var menuBarTask = true
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
+
+    var body: some View {
+        Section {
+            Picker(selection: $hotkey) {
+                ForEach(HotkeyPreset.allCases) { Text($0.title).tag($0.rawValue) }
+            } label: {
+                Label("Quick start hotkey", systemImage: "command")
+            }
+            Picker(selection: $floatOnTop) {
+                Text("Never").tag("never")
+                Text("While timer runs").tag("running")
+                Text("Always").tag("always")
+            } label: {
+                Label("Float on top", systemImage: "macwindow.on.rectangle")
+            }
+            Toggle(isOn: $menuBarTask) {
+                Label("Show task in menu bar", systemImage: "menubar.rectangle")
+            }
+        }
+        .onChange(of: hotkey) { _, new in HotKeyCenter.shared.apply(HotkeyPreset(rawValue: new) ?? .off) }
+    }
+}
+
+private struct TimerSection: View {
+    @Environment(PomodoroTimer.self) private var timer
     @AppStorage(Pref.focus) private var focus = 25
     @AppStorage(Pref.short) private var short = 5
     @AppStorage(Pref.long) private var long = 15
     @AppStorage(Pref.newTask) private var newTask = 25
     @AppStorage(Pref.overtime) private var overtime = true
-    @AppStorage(Pref.buttonVolume) private var volume = 0.4
-    @AppStorage(Pref.chime) private var chime = true
-    @AppStorage(Pref.chimeInterval) private var chimeInterval = 5
-    @AppStorage(Pref.overtimeChime) private var overtimeChime = "gentle"
 
     var body: some View {
-        Form {
-            Section("General") {
-                Picker(selection: $hotkey) {
-                    ForEach(HotkeyPreset.allCases) { Text($0.title).tag($0.rawValue) }
-                } label: {
-                    Label("Quick start hotkey", systemImage: "command")
-                }
-                Picker(selection: $floatOnTop) {
-                    Text("Never").tag("never")
-                    Text("While timer runs").tag("running")
-                    Text("Always").tag("always")
-                } label: {
-                    Label("Float on top", systemImage: "macwindow.on.rectangle")
-                }
-                Toggle(isOn: $menuBarTask) {
-                    Label("Show task in menu bar", systemImage: "menubar.rectangle")
-                }
-            }
-
-            Section("Timer") {
-                minutesStepper("Focus", systemImage: "timer", value: $focus, range: 5...120, step: 5)
-                minutesStepper("Short break", systemImage: "cup.and.saucer", value: $short, range: 1...30, step: 1)
-                minutesStepper("Long break", systemImage: "bed.double", value: $long, range: 5...60, step: 5)
-                minutesStepper("New task duration", systemImage: "plus.circle", value: $newTask, range: 5...180, step: 5)
-                Toggle(isOn: $overtime) {
-                    Label("Overtime", systemImage: "forward.end")
-                    Text("Keep counting after zero instead of ending the session.")
-                }
-                LabeledContent {
-                    HStack {
-                        Slider(value: $volume, in: 0...1, step: 0.1).frame(width: 150)
-                        Text(String(format: "%.1f", volume)).monospacedDigit().frame(width: 26)
-                        Button("Test") { Click.play(.play) }
-                    }
-                } label: {
-                    Label("Button volume", systemImage: "speaker.wave.2")
-                }
-            }
-
-            Section("Chime") {
-                Toggle(isOn: $chime) {
-                    Label("Chime", systemImage: "bell")
-                    Text("A soft sound at intervals while focusing, so you notice time passing.")
-                }
-                Picker(selection: $chimeInterval) {
-                    ForEach([5, 10, 15, 20, 25], id: \.self) { Text("\($0) min").tag($0) }
-                } label: {
-                    Label("Chime interval", systemImage: "clock.arrow.circlepath")
-                }
-                .disabled(!chime)
-                Picker(selection: $overtimeChime) {
-                    Text("Off").tag("off")
-                    Text("Gentle (every 5 min)").tag("gentle")
-                    Text("Every minute").tag("minute")
-                } label: {
-                    Label("Chime during overtime", systemImage: "alarm")
-                }
-                HStack {
-                    Spacer()
-                    Button("Play chime") { Click.alarm(.chime) }
-                    Button("Play alarm") { Click.alarm(.focusDone) }
-                }
+        Section {
+            minutesStepper("Focus", systemImage: "timer", value: $focus, range: 5...120, step: 5)
+            minutesStepper("Short break", systemImage: "cup.and.saucer", value: $short, range: 1...30, step: 1)
+            minutesStepper("Long break", systemImage: "bed.double", value: $long, range: 5...60, step: 5)
+            minutesStepper("New task duration", systemImage: "plus.circle", value: $newTask, range: 5...180, step: 5)
+            Toggle(isOn: $overtime) {
+                Label("Overtime", systemImage: "forward.end")
+                Text("Keep counting after zero instead of ending the session.")
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden) // same background as the tab bar
-        .onChange(of: hotkey) { _, new in HotKeyCenter.shared.apply(HotkeyPreset(rawValue: new) ?? .off) }
         .onChange(of: focus) { timer.refreshIdleDuration() }
         .onChange(of: short) { timer.refreshIdleDuration() }
         .onChange(of: long) { timer.refreshIdleDuration() }
@@ -136,6 +136,57 @@ private struct GeneralSettings: View {
                 Text("\(value.wrappedValue) min").monospacedDigit()
             } label: {
                 Label(title, systemImage: systemImage)
+            }
+        }
+    }
+}
+
+private struct VolumeSection: View {
+    @AppStorage(Pref.buttonVolume) private var volume = 0.4
+
+    var body: some View {
+        Section {
+            LabeledContent {
+                HStack {
+                    Slider(value: $volume, in: 0...1, step: 0.1).frame(width: 150)
+                    Text(String(format: "%.1f", volume)).monospacedDigit().frame(width: 26)
+                    Button("Test") { Click.play(.play) }
+                }
+            } label: {
+                Label("Button volume", systemImage: "speaker.wave.2")
+            }
+        }
+    }
+}
+
+private struct ChimeSection: View {
+    @AppStorage(Pref.chime) private var chime = true
+    @AppStorage(Pref.chimeInterval) private var chimeInterval = 5
+    @AppStorage(Pref.overtimeChime) private var overtimeChime = "gentle"
+
+    var body: some View {
+        Section("Chime") {
+            Toggle(isOn: $chime) {
+                Label("Chime", systemImage: "bell")
+                Text("A soft sound at intervals while focusing, so you notice time passing.")
+            }
+            Picker(selection: $chimeInterval) {
+                ForEach([5, 10, 15, 20, 25], id: \.self) { Text("\($0) min").tag($0) }
+            } label: {
+                Label("Chime interval", systemImage: "clock.arrow.circlepath")
+            }
+            .disabled(!chime)
+            Picker(selection: $overtimeChime) {
+                Text("Off").tag("off")
+                Text("Gentle (every 5 min)").tag("gentle")
+                Text("Every minute").tag("minute")
+            } label: {
+                Label("Chime during overtime", systemImage: "alarm")
+            }
+            HStack {
+                Spacer()
+                Button("Play chime") { Click.alarm(.chime) }
+                Button("Play alarm") { Click.alarm(.focusDone) }
             }
         }
     }
