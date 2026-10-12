@@ -78,18 +78,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func showSettings() {
         if settingsWindow == nil {
             let controller = NSHostingController(rootView: SettingsView().environment(timer))
+            controller.sizingOptions = [] // height is set below to match the main window
             let window = NSWindow(contentViewController: controller)
             window.title = "Tomat Settings"
             window.styleMask = [.titled, .closable, .fullSizeContentView]
             window.titlebarAppearsTransparent = true // one continuous background with the page
+            // Same empty compact toolbar as the main window: traffic lights and title sit further in from the edges.
+            window.toolbar = NSToolbar(identifier: "TomatSettings")
+            window.toolbarStyle = .unifiedCompact
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 480, height: 392))
             window.center()
             settingsWindow = window
         }
+        matchMainWindowHeight()
         settingsWindow?.level = mainWindow.level // don't open behind a floating timer
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Settings opens as tall as the timer window, keeping its top edge where it is.
+    private func matchMainWindowHeight() {
+        guard let window = settingsWindow else { return }
+        var frame = window.frame
+        let height = max(mainWindow.frame.height, 392)
+        frame.origin.y = frame.maxY - height
+        frame.size.height = height
+        window.setFrame(frame, display: true)
     }
 
     private func makeMainWindow() -> NSWindow {

@@ -29,7 +29,7 @@ struct DeviceView: View {
 
 // MARK: - Layouts
 
-/// Screen on top, row of keys underneath (Midnight, Daylight, Console, LED).
+/// Screen on top, row of keys underneath (Graphite, LED).
 private struct KeysDevice: View {
     @Environment(PomodoroTimer.self) private var timer
     @Environment(\.isThemePreview) private var preview

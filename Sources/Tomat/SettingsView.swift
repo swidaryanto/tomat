@@ -1,31 +1,33 @@
 import SwiftUI
 
-/// A segmented switch between four short pages, and the page underneath.
+/// A segmented switch between three short pages, and the page underneath.
 /// The window shows "Tomat Settings" in its (transparent) title bar, so there's no header here.
 struct SettingsView: View {
     enum Page: String, CaseIterable, Identifiable {
-        case timer = "Timer", sounds = "Sounds", themes = "Themes", general = "General"
+        case general = "General", sounds = "Sounds", themes = "Themes"
         var id: String { rawValue }
     }
 
     @State private var page: Page
 
-    init(page: Page = .timer) { _page = State(initialValue: page) }
+    init(page: Page = .general) { _page = State(initialValue: page) }
 
     var body: some View {
         VStack(spacing: 0) {
             PageTabs(selection: $page)
                 .padding(.horizontal, 20)
                 .padding(.top, 6) // just under the title bar
+                .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
 
             switch page {
-            case .timer: SettingsForm { TimerSection() }
+            case .general: SettingsForm { GeneralSection(); TimerSection() }
             case .sounds: SettingsForm { VolumeSection(); ChimeSection() }
             case .themes: ThemeSettings()
-            case .general: SettingsForm { GeneralSection() }
             }
         }
-        .frame(width: 480, height: 392) // fits the tallest form page (Sounds); Themes scrolls
+        // Height follows the main window (set by AppDelegate.showSettings); pages scroll if it's short.
+        .frame(width: 480)
+        .frame(minHeight: 392, maxHeight: .infinity)
         // White in light mode, near-black in dark (like System Settings); the form cards sit on it in grey.
         .background(Color(nsColor: .controlBackgroundColor))
     }
@@ -114,7 +116,7 @@ private struct TimerSection: View {
     @AppStorage(Pref.overtime) private var overtime = true
 
     var body: some View {
-        Section {
+        Section("Timer") {
             minutesStepper("Focus", systemImage: "timer", value: $focus, range: 5...120, step: 5)
             minutesStepper("Short break", systemImage: "cup.and.saucer", value: $short, range: 1...30, step: 1)
             minutesStepper("Long break", systemImage: "bed.double", value: $long, range: 5...60, step: 5)

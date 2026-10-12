@@ -82,27 +82,28 @@ struct Theme: Identifiable {
         return t
     }()
 
-    /// Charcoal console, thick screen bezel, pill keys, warm beige digits.
+    /// Cool graphite device, thick screen bezel, pill keys, white digits, tomato play key.
+    /// (id stays "console" so saved settings keep working.)
     static let console: Theme = {
-        var t = Theme(id: "console", name: "Console", dark: true)
+        var t = Theme(id: "console", name: "Graphite", dark: true)
         t.layout = .keys(.pill)
         t.panel = Color(white: 0.13)
-        t.frame = Color(white: 0.16)
-        t.screen = Color(red: 0.15, green: 0.15, blue: 0.16)
+        t.frame = Color(red: 0.17, green: 0.18, blue: 0.20)
+        t.screen = Color(red: 0.10, green: 0.11, blue: 0.13)
         t.screenStroke = Color(white: 0.07)
         t.bezel = 5
-        t.text = Color(red: 0.87, green: 0.83, blue: 0.73)
-        t.label = Color(red: 0.80, green: 0.72, blue: 0.55)
-        t.key = Color(white: 0.11)
+        t.text = Color(white: 0.95)
+        t.label = Color(white: 0.7)
+        t.key = Color(red: 0.12, green: 0.13, blue: 0.15)
         t.keyIcon = Color(white: 0.9)
-        t.playFace = Color(white: 0.11)
-        t.playIcon = Color(red: 0.93, green: 0.52, blue: 0.25)
+        t.playFace = Color(red: 0.90, green: 0.27, blue: 0.20)
+        t.playIcon = .white
         return t
     }()
 
-    /// Console in white with a blue-grey screen.
+    /// Graphite in white with a blue-grey screen.
     static let consoleLight: Theme = {
-        var t = Theme(id: "consoleLight", name: "Console Light", dark: false)
+        var t = Theme(id: "consoleLight", name: "Graphite Light", dark: false)
         t.layout = .keys(.pill)
         t.frame = Color(white: 0.985)
         t.screen = Color(red: 0.80, green: 0.83, blue: 0.86)
@@ -113,8 +114,8 @@ struct Theme: Identifiable {
         t.key = Color(white: 0.93)
         t.keyHighlight = .white
         t.keyIcon = Color(white: 0.25)
-        t.playFace = Color(white: 0.93)
-        t.playIcon = Color(red: 0.93, green: 0.52, blue: 0.25)
+        t.playFace = Color(red: 0.90, green: 0.27, blue: 0.20)
+        t.playIcon = .white
         return t
     }()
 
