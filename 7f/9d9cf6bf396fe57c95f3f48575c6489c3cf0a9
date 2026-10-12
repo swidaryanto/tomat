@@ -1,0 +1,28 @@
+Sources/Tomat/SettingsView.swift
+  s_bfa544c7004ff1::t_7a424033673d9d 3,7,13,23,28-30,119
+  s_bfa544c7004ff1::t_c6ccabda3fe035 20
+Sources/Tomat/Theme.swift
+  s_bfa544c7004ff1::t_97b6360697abfd 85-86,88,91-92,95-97,99-100,104,106,117-118
+Sources/Tomat/AppDelegate.swift
+  s_bfa544c7004ff1::t_7a424033673d9d 81,91,95,101-108
+  s_bfa544c7004ff1::t_12248a7c51009a 86-88
+  s_bfa544c7004ff1::t_f4c3807e6227ac 109-110
+Sources/Tomat/DeviceView.swift
+  s_bfa544c7004ff1::t_97b6360697abfd 32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7f9d9cf6bf396fe57c95f3f48575c6489c3cf0a9",
+  "prompts": {},
+  "sessions": {
+    "s_bfa544c7004ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6978dc9a-b969-4dd8-a4e9-6f4895d4f166",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "septianwidar <septian@hypefast.id>"
+    }
+  }
+}
