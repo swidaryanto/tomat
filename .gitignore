@@ -1,0 +1,7 @@
+# SwiftPM build cache and bundled app (rebuild with ./bundle.sh)
+.build/
+build/
+.swiftpm/
+
+# macOS
+.DS_Store

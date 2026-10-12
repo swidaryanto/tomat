@@ -1,0 +1,417 @@
+import AppKit
+import SwiftUI
+import UserNotifications
+
+/// Owns the menu bar item and the two windows (main timer + settings).
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSWindowDelegate {
+    private(set) static weak var shared: AppDelegate?
+
+    private let timer = PomodoroTimer.shared
+    private var statusItem: NSStatusItem!
+    private var mainWindow: NSWindow!
+    private var mainContent: NSHostingController<AnyView>!
+    private var settingsWindow: NSWindow?
+    private var appliedLook: (layout: WindowLayout, theme: String)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.shared = self
+        Pref.registerDefaults()
+        Snapshot.runIfRequested()
+        ConceptRenderer.runIfRequested()
+
+        NSApp.mainMenu = makeMainMenu()
+        setUpStatusItem()
+        mainWindow = makeMainWindow()
+        watchTitleBarDoubleClicks()
+        observeTimer()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                AppDelegate.shared?.refreshChrome()
+                AppDelegate.shared?.applyLayoutIfChanged()
+            }
+        }
+
+        HotKeyCenter.shared.onPress = {
+            let timer = PomodoroTimer.shared
+            timer.toggle()
+        }
+        HotKeyCenter.shared.apply(HotkeyPreset(rawValue: Pref.string(Pref.hotkey)) ?? .off)
+
+        showMain()
+
+        if ProcessInfo.processInfo.environment["TOMAT_DEBUG_CHROME"] != nil {
+            // Dev aid: print where the window chrome ended up, then quit.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                let w = self.mainWindow!
+                for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    if let b = w.standardWindowButton(kind) {
+                        let f = b.convert(b.bounds, to: nil)
+                        print(kind.rawValue, "center from top-left:", f.midX, w.frame.height - f.midY)
+                    }
+                }
+                print("titlebar height:", w.frame.height - w.contentLayoutRect.height, "window:", w.frame.size)
+                exit(0)
+            }
+        }
+
+        // UNUserNotificationCenter crashes when run as a bare binary (no bundle), e.g. `swift run`.
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert]) { _, _ in }
+    }
+
+    // Banners even though the app is "active"; the 8-bit alarm is our sound.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner])
+    }
+
+    // MARK: - Windows
+
+    func showMain() {
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+    }
+
+    func showSettings() {
+        if settingsWindow == nil {
+            let controller = NSHostingController(rootView: SettingsView().environment(timer))
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Tomat Settings"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            settingsWindow = window
+        }
+        settingsWindow?.level = mainWindow.level // don't open behind a floating timer
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeMainWindow() -> NSWindow {
+        let controller = NSHostingController(rootView: AnyView(ContentView().environment(timer)))
+        controller.sizingOptions = [] // sized by applyLayout(); the task list scrolls instead
+        mainContent = controller
+        let window = NSWindow(contentViewController: controller)
+        window.delegate = self
+        window.title = "Tomat"
+        window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        // An empty compact toolbar: on macOS 26 this gives the window its rounder
+        // corners and sets the traffic lights further in from the corner.
+        window.toolbar = NSToolbar(identifier: "TomatMain")
+        window.toolbarStyle = .unifiedCompact
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false // red button just hides it
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.setContentSize(ContentView.size(for: .timerList))
+
+        if !window.setFrameUsingName("TomatMain"), let anchor = statusItem.button?.window?.frame {
+            // First launch: drop it just under the menu bar item.
+            window.layoutIfNeeded()
+            let width = window.frame.width
+            let screenMaxX = (NSScreen.main?.visibleFrame.maxX ?? anchor.maxX) - 8
+            let x = min(anchor.midX - width / 2, screenMaxX - width)
+            window.setFrameTopLeftPoint(NSPoint(x: x, y: anchor.minY - 6))
+        }
+        window.setFrameAutosaveName("TomatMain")
+        mainWindow = window
+        applyLayout() // a saved frame may be from another layout; keep its position, fix its size
+        return window
+    }
+
+    // MARK: - Layouts (Timer / Timer + List / List)
+
+    /// Smallest size the timer-only layout can show without clipping (measured per theme).
+    private var timerNaturalSize = NSSize(width: ContentView.timerWidth, height: 353)
+    /// Frame to go back to after a double-click "enlarge".
+    private var enlargedFrom: NSRect?
+    /// Hard floor for the current layout, enforced in windowWillResize (contentMinSize alone
+    /// didn't stop the window collapsing to a title-bar strip).
+    private var minimumSize = NSSize(width: 280, height: 353)
+
+    func setLayout(_ layout: WindowLayout) {
+        UserDefaults.standard.set(layout.rawValue, forKey: Pref.layout) // observer resizes the window
+    }
+
+    private func applyLayoutIfChanged() {
+        let look = (WindowLayout.current, Pref.string(Pref.theme))
+        guard appliedLook.map({ $0.layout != look.0 || $0.theme != look.1 }) ?? true else { return }
+        applyLayout()
+    }
+
+    /// Every layout is fluid: drag any edge. Each layout restores the size the user last gave it,
+    /// never smaller than what it needs. The top-left corner stays put when switching.
+    private func applyLayout() {
+        let layout = WindowLayout.current
+        appliedLook = (layout, Pref.string(Pref.theme))
+        enlargedFrom = nil
+        let topLeft = NSPoint(x: mainWindow.frame.minX, y: mainWindow.frame.maxY)
+
+        let titleBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
+        let minSize: NSSize
+        let defaultSize: NSSize
+        if layout == .timer {
+            // Measure the timer's *ideal* height with an off-window probe. (sizeThatFits with a
+            // huge proposal returns the proposal itself, which once made the window 10,000pt tall.)
+            let probe = NSHostingView(rootView: DeviceView(theme: Theme.named(Pref.string(Pref.theme)), tall: true)
+                .frame(width: ContentView.timerWidth - 24).environment(timer))
+            timerNaturalSize = NSSize(width: ContentView.timerWidth,
+                                      height: min(probe.fittingSize.height, 900) + 8 + 12 + titleBar)
+            // Below the full device it becomes the mini strip, so the floor is the strip's size.
+            minSize = Self.miniMinSize(for: Theme.named(Pref.string(Pref.theme)))
+            defaultSize = timerNaturalSize
+        } else if layout == .timerList {
+            // Whole device + "TASKS" header + one task row + toolbar must stay visible.
+            let theme = Theme.named(Pref.string(Pref.theme))
+            let device = NSHostingView(rootView: DeviceView(theme: theme)
+                .frame(width: ContentView.listWidth - 30).environment(timer)).fittingSize.height
+            minSize = NSSize(width: ContentView.listMinSize.width,
+                             height: titleBar + 8 + device + 14 + 28 + 6 + 36 + 70)
+            defaultSize = ContentView.size(for: layout)
+        } else {
+            // Header + a few rows + toolbar.
+            minSize = NSSize(width: ContentView.listMinSize.width, height: titleBar + 4 + 28 + 6 + 3 * 36 + 70)
+            defaultSize = ContentView.size(for: layout)
+        }
+        minimumSize = minSize
+
+        let saved = savedSize(for: layout) ?? defaultSize
+        let size = NSSize(width: max(saved.width, minSize.width), height: max(saved.height, minSize.height))
+        mainWindow.styleMask.insert(.resizable)
+        mainWindow.contentMinSize = minSize
+        mainWindow.minSize = minSize // content == frame here (full-size content view)
+        mainWindow.contentMaxSize = NSSize(width: 4_000, height: 4_000)
+        mainWindow.setContentSize(size)
+        mainWindow.setFrameTopLeftPoint(topLeft)
+        updateMiniState()
+    }
+
+    private func sizeKey(for layout: WindowLayout) -> String { layout == .timer ? Pref.timerSize : Pref.listSize }
+
+    private func savedSize(for layout: WindowLayout) -> NSSize? {
+        let parts = Pref.string(sizeKey(for: layout)).split(separator: ",").compactMap { Double($0) }
+        return parts.count == 2 ? NSSize(width: parts[0], height: parts[1]) : nil
+    }
+
+    /// Smallest mini strip per theme: room for the digits, the key and (LED) the grille.
+    static func miniMinSize(for theme: Theme) -> NSSize {
+        switch theme.layout {
+        case .keys: NSSize(width: theme.grilleAlways ? 260 : 230, height: 72)
+        case .radio: NSSize(width: 230, height: 72)
+        case .amp: NSSize(width: 300, height: 144) // Midnight: keep the grille window and knob in proportion
+        case .pocket: NSSize(width: 250, height: 84) // speaker dots stack above its key
+        }
+    }
+
+    /// Never smaller than the layout needs, whatever edge is dragged.
+    /// Timer view: tall enough for the full device → it also needs the device's width.
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard sender === mainWindow else { return frameSize }
+        var minWidth = minimumSize.width
+        if WindowLayout.current == .timer, frameSize.height >= timerNaturalSize.height { minWidth = timerNaturalSize.width }
+        return NSSize(width: max(frameSize.width, minWidth),
+                      height: max(frameSize.height, minimumSize.height))
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard notification.object as? NSWindow === mainWindow else { return }
+        updateMiniState()
+    }
+
+    /// Mini strip when the timer window is shorter than the full device; it hides the
+    /// traffic lights so the strip is all you see (they come back when it grows).
+    private func updateMiniState() {
+        let mini = WindowLayout.current == .timer && mainWindow.frame.height < timerNaturalSize.height - 0.5
+        guard WindowState.shared.isMini != mini else { return }
+        WindowState.shared.isMini = mini
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            mainWindow.standardWindowButton(kind)?.isHidden = mini
+        }
+    }
+
+    /// Remember the size after the user drags an edge.
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard notification.object as? NSWindow === mainWindow else { return }
+        enlargedFrom = nil
+        let f = mainWindow.frame
+        UserDefaults.standard.set("\(Int(f.width)),\(Int(f.height))", forKey: sizeKey(for: WindowLayout.current))
+    }
+
+    /// Double-click the title bar strip: grow to a big centered window; again: back to where it was.
+    func toggleEnlarged() {
+        if let previous = enlargedFrom {
+            enlargedFrom = nil
+            mainWindow.animator().setFrame(previous, display: true)
+            return
+        }
+        guard let screen = (mainWindow.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let target: NSSize
+        if WindowLayout.current == .timer {
+            // Keep the device's proportions; fill most of the screen height.
+            let height = screen.height * 0.75
+            target = NSSize(width: height * timerNaturalSize.width / timerNaturalSize.height, height: height)
+        } else {
+            target = NSSize(width: min(620, screen.width * 0.5), height: screen.height * 0.9)
+        }
+        enlargedFrom = mainWindow.frame
+        let frame = NSRect(x: screen.midX - target.width / 2, y: screen.midY - target.height / 2,
+                           width: target.width, height: target.height)
+        mainWindow.animator().setFrame(frame, display: true)
+    }
+
+    @objc private func toggleEnlargedAction() { toggleEnlarged() }
+
+    /// Double-clicks in the empty title bar strip (not the traffic lights or the ••• menu).
+    private func watchTitleBarDoubleClicks() {
+        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            MainActor.assumeIsolated {
+                guard event.clickCount == 2, let delegate = AppDelegate.shared,
+                      let window = delegate.mainWindow, event.window === window else { return event }
+                let p = event.locationInWindow
+                let titleBar = window.frame.height - window.contentLayoutRect.height
+                let inStrip = p.y >= window.frame.height - titleBar
+                    && p.x > 80 && p.x < window.frame.width - 50
+                guard inStrip else { return event }
+                delegate.toggleEnlarged()
+                return nil
+            }
+        }
+    }
+
+    @objc private func layoutMenuItem(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let layout = WindowLayout(rawValue: id) else { return }
+        setLayout(layout)
+    }
+
+    // MARK: - Menu bar item
+
+    private func setUpStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = statusItem.button else { return }
+        button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        button.imagePosition = .imageLeading
+        button.target = self
+        button.action = #selector(statusItemClicked)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+
+    @objc private func statusItemClicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            // Right-click: small menu. Attach it only for this click so left-click keeps toggling.
+            statusItem.menu = makeStatusMenu()
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
+        if mainWindow.isVisible && mainWindow.isKeyWindow {
+            mainWindow.orderOut(nil)
+        } else {
+            showMain()
+        }
+    }
+
+    private func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Show Tomat", action: #selector(showMainAction), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Settings…", action: #selector(showSettingsAction), keyEquivalent: ",").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Tomat", action: #selector(quitAction), keyEquivalent: "q").target = self
+        return menu
+    }
+
+    @objc private func showMainAction() { showMain() }
+    @objc private func showSettingsAction() { showSettings() }
+
+    @objc private func quitAction() {
+        // Let the "game over" jingle finish before the app disappears.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+    }
+
+    // MARK: - Keeping chrome in sync
+
+    /// Re-runs whenever anything the menu bar/window depends on changes (4×/s while running).
+    private func observeTimer() {
+        withObservationTracking {
+            refreshChrome()
+        } onChange: {
+            Task { @MainActor in AppDelegate.shared?.observeTimer() }
+        }
+    }
+
+    private func refreshChrome() {
+        updateStatusButton()
+
+        let float = Pref.string(Pref.floatOnTop)
+        mainWindow.level = (float == "always" || (float == "running" && timer.isRunning)) ? .floating : .normal
+        mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
+    }
+
+    /// "Task | 25:00" like a tiny status display, or icon + time, or just the icon when idle.
+    private func updateStatusButton() {
+        guard let button = statusItem.button else { return }
+        let time = timer.isOvertime ? "+" + formatClock(timer.overtime) : formatClock(timer.remaining)
+
+        if Pref.bool(Pref.menuBarTask), timer.phase == .focus, !timer.label.isEmpty {
+            button.image = nil
+            let label = timer.label.count > 18 ? String(timer.label.prefix(17)) + "…" : timer.label
+            button.title = "\(label) | \(time)"
+        } else {
+            let symbol = timer.phase == .focus ? "timer" : "cup.and.saucer"
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Tomat")
+            button.title = timer.isActive ? " " + time : ""
+        }
+    }
+
+    // MARK: - App menu
+
+    /// Never visible (no Dock icon), but gives the windows ⌘C/⌘V/⌘Z, ⌘W, ⌘, and ⌘Q.
+    private func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+
+        let app = NSMenu()
+        app.addItem(withTitle: "Settings…", action: #selector(showSettingsAction), keyEquivalent: ",").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Tomat", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(submenuItem(app))
+
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(submenuItem(edit))
+
+        let view = NSMenu(title: "View")
+        for layout in WindowLayout.allCases {
+            let item = view.addItem(withTitle: layout.title, action: #selector(layoutMenuItem(_:)), keyEquivalent: layout.shortcut)
+            item.keyEquivalentModifierMask = .control
+            item.representedObject = layout.rawValue
+            item.target = self
+        }
+        main.addItem(submenuItem(view))
+
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Enlarge / Restore", action: #selector(toggleEnlargedAction), keyEquivalent: "").target = self
+        main.addItem(submenuItem(window))
+
+        return main
+    }
+
+    private func submenuItem(_ menu: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem()
+        item.submenu = menu
+        return item
+    }
+}

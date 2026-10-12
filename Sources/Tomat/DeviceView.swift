@@ -1,0 +1,857 @@
+import SwiftUI
+
+// Written out by hand: the @Entry shortcut is a macro, and macro plugins only ship with Xcode.
+private struct ThemePreviewKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// Theme picker thumbnails: show a still "12:30" and the theme's name instead of the live timer.
+    var isThemePreview: Bool {
+        get { self[ThemePreviewKey.self] }
+        set { self[ThemePreviewKey.self] = newValue }
+    }
+}
+
+/// The timer "hardware". Each theme picks one of three layouts.
+/// `tall` is the timer-only window: same screen as Timer + List at its smallest, growing if the window does.
+struct DeviceView: View {
+    let theme: Theme
+    var tall = false
+
+    var body: some View {
+        switch theme.layout {
+        case .keys(let shape): KeysDevice(theme: theme, shape: shape, tall: tall)
+        case .amp: AmpDevice(theme: theme, tall: tall)
+        case .radio: RadioDevice(theme: theme, tall: tall)
+        case .pocket: PocketDevice(theme: theme, tall: tall)
+        }
+    }
+}
+
+// MARK: - Layouts
+
+/// Screen on top, row of keys underneath (Midnight, Daylight, Console, LED).
+private struct KeysDevice: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    let theme: Theme
+    let shape: Theme.KeyShape
+    let tall: Bool
+    @State private var rowWidth: CGFloat = 332
+
+    private var showGrille: Bool { (timer.isOvertime && !preview) || theme.grilleAlways }
+
+    /// Three keys + a grille 1.35× as wide, 2pt gaps.
+    private var grilleWidth: CGFloat { max(0, (rowWidth - 3 * 2) / 4.35 * 1.35) }
+
+    var body: some View {
+        let pill = shape == .pill
+        VStack(spacing: pill ? 10 : 3) {
+            ScreenContent(theme: theme, baseHeight: 181 - 20)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(minHeight: 181, maxHeight: tall ? .infinity : 181)
+                .background(ScreenBackground(theme: theme, radius: pill ? 12 : 8))
+
+            HStack(spacing: pill ? 8 : 2) {
+                MinusKey(theme: theme, shape: shape)
+                PlayKey(theme: theme, shape: shape)
+                PlusKey(theme: theme, shape: shape)
+                if showGrille {
+                    // Same proportion in every view: ~1.35× a key (measured from Timer + List).
+                    GrilleKey(theme: theme, shape: shape)
+                        .frame(width: grilleWidth)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .frame(height: pill ? 42 : 62)
+            .background(GeometryReader { g in Color.clear.onAppear { rowWidth = g.size.width }
+                .onChange(of: g.size.width) { _, w in rowWidth = w } })
+            .animation(.spring(duration: 0.3), value: timer.isOvertime)
+        }
+        .padding(pill ? 10 : 2)
+        .background(RoundedRectangle(cornerRadius: pill ? 16 : 11, style: .continuous).fill(theme.frame))
+    }
+}
+
+/// Digits left with round buttons on the same row, speaker holes underneath (Radio).
+private struct RadioDevice: View {
+    let theme: Theme
+    let tall: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenContent(theme: theme, leading: true, clockSize: tall ? 42 : 46, showTicks: false, roundKeys: true,
+                          baseHeight: 150 - 24)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(minHeight: 150, maxHeight: tall ? .infinity : 150)
+
+            Rectangle().fill(theme.screenStroke).frame(height: 1)
+            DotGrid(dot: theme.text.opacity(0.75), pitch: 7, size: 2.6)
+                .frame(height: 48)
+                .padding(.horizontal, 8)
+        }
+        .background(ScreenBackground(theme: theme, radius: 12))
+        .padding(5)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(theme.frame)
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        )
+    }
+}
+
+/// LCD in a thick bezel, speaker dots and small keys underneath (Pocket).
+private struct PocketDevice: View {
+    let theme: Theme
+    let tall: Bool
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ScreenContent(theme: theme, clockSize: 50, showTicks: false, baseHeight: 186 - 24)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minHeight: 186, maxHeight: tall ? .infinity : 186)
+                .background(ScreenBackground(theme: theme, radius: 12))
+
+            HStack {
+                DotGrid(dot: theme.dim.opacity(0.35), pitch: 6, size: 3)
+                    .frame(width: 30, height: 24)
+                Spacer()
+                HStack(spacing: 6) {
+                    MinusKey(theme: theme, shape: .small)
+                    PlusKey(theme: theme, shape: .small)
+                    PlayKey(theme: theme, shape: .small)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(theme.frame)
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        )
+    }
+}
+
+// MARK: - Screen
+
+private struct ScreenBackground: View {
+    let theme: Theme
+    let radius: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(theme.screen)
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(theme.screenStroke, lineWidth: theme.bezel)
+            )
+    }
+}
+
+private struct ScreenContent: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM dd" // "OCT 08"
+        return f
+    }()
+    let theme: Theme
+    var leading = false
+    var clockSize: CGFloat = 60
+    var showTicks = true
+    /// Radio: −/+/▶ sit on the clock's row instead of below the screen.
+    var roundKeys = false
+    /// The screen's normal content height; when the window gives it more, the clock grows.
+    var baseHeight: CGFloat = 160
+    /// Amp: cup and date live on the top panel instead of the screen.
+    var showHeader = true
+    /// Amp: text sits on a metal grille, so it gets a dark halo to stay readable.
+    var onGrille = false
+
+    var body: some View {
+        GeometryReader { geo in
+            content(scale: scale(for: geo.size))
+                .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    /// Grow with the taller of the two limits: available height, or width the digits can use.
+    private func scale(for size: CGSize) -> CGFloat {
+        let byHeight = size.height / baseHeight
+        let usableWidth = size.width - (roundKeys ? 150 : 0) // leave the round keys breathing room
+        let byWidth = usableWidth / (clockSize * 2.5) // "25:00" is ~2.3× the font size wide
+        // Grow gently: half the extra space goes to the digits, capped at 1.6× (was up to 3×).
+        let room = max(1, min(byHeight, byWidth))
+        return min(1 + (room - 1) * 0.5, 1.6)
+    }
+
+    private func content(scale k: CGFloat) -> some View {
+        let clockSize = self.clockSize * k
+        return VStack(alignment: leading ? .leading : .center, spacing: 2 * k) {
+            // Header always spans the full screen width: cup hard left, date hard right.
+            if showHeader {
+            HStack {
+                Text(Self.dateFormatter.string(from: .now).uppercased())
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .tracking(1.5)
+                Spacer()
+            }
+            .foregroundStyle(theme.dim)
+            .frame(maxWidth: .infinity)
+            }
+
+            Spacer(minLength: 0)
+
+            if timer.isOvertime && !preview {
+                HStack(spacing: 5) {
+                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue)
+                    Text("overtime")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(theme.dim)
+
+                // Plain-digit themes switch to dot-matrix in overtime so it's obvious at a glance.
+                clockRow(ClockText(text: formatClock(timer.overtime),
+                                   digits: theme.digits == .sans ? .dots : theme.digits,
+                                   size: clockSize * 0.75, color: theme.text))
+                    .padding(.vertical, 8 * k) // overtime digits are always drawn (dots/LCD): give them room
+
+                HStack(spacing: 6) {
+                    Pill(title: "discard", theme: theme) { timer.finish(includeOvertime: false) }
+                    Pill(title: "include", theme: theme) { timer.finish(includeOvertime: true) }
+                }
+            } else {
+                if preview {
+                    Text(theme.name)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(theme.label)
+                } else {
+                    LabelField(theme: theme, leading: leading, size: 15 * min(1 + (k - 1) * 0.3, 1.15),
+                               placeholder: onGrille ? Color.white.opacity(0.85) : nil) // label barely grows
+                }
+                clockRow(ClockText(text: preview ? "12:30" : formatClock(timer.remaining), digits: theme.digits,
+                                   size: clockSize, color: theme.text))
+                    // Text digits carry built-in line spacing, so pull them in (~14pt);
+                    // drawn digits (dots, LCD) have none and need a real gap instead.
+                    .padding(.top, (theme.digits == .sans ? -3 : 8) * k)
+                if showTicks {
+                    TickMarks(progress: preview ? 0.45 : timer.progress, theme: theme, bright: onGrille)
+                        .padding(.top, (theme.digits == .sans ? -2 : 10) * k) // ~13pt below the digits
+                }
+            }
+
+            // Keep content high: free space splits ~1/3 above the label, ~2/3 below.
+            // Radio has no ticks under the digits, so it centers instead (1:1).
+            Spacer(minLength: 0)
+            if !roundKeys { Spacer(minLength: 0) }
+        }
+        .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 3 : 0)
+        .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
+    }
+
+    @ViewBuilder
+    private func clockRow<Clock: View>(_ clock: Clock) -> some View {
+        if roundKeys {
+            HStack(alignment: .center, spacing: 8) {
+                clock.layoutPriority(1)
+                Spacer(minLength: 4)
+                HStack(spacing: 6) {
+                    MinusKey(theme: theme, shape: .round)
+                    PlusKey(theme: theme, shape: .round)
+                    PlayKey(theme: theme, shape: .round)
+                }
+                .padding(.top, 14) // buttons sit a little below the digits' center
+            }
+        } else {
+            clock
+        }
+    }
+}
+
+/// Editable task name on the screen; renames the active task too.
+private struct LabelField: View {
+    @Environment(PomodoroTimer.self) private var timer
+    let theme: Theme
+    var leading = false
+    var size: CGFloat = 15
+    /// Custom placeholder color (Midnight's grille wants it white); nil = system grey.
+    var placeholder: Color? = nil
+
+    var body: some View {
+        Group {
+            if Snapshot.isActive {
+                // ImageRenderer can't draw text fields; show the text they'd contain.
+                Text(timer.label.isEmpty ? "What are you working on?" : timer.label)
+                    .foregroundStyle(timer.label.isEmpty ? (placeholder ?? theme.label.opacity(0.6)) : theme.label)
+            } else if timer.phase == .focus {
+                // macOS ignores colors on a TextField's own placeholder, so when a custom color is
+                // wanted we draw the placeholder ourselves underneath an empty field.
+                ZStack(alignment: leading ? .leading : .center) {
+                    if let placeholder, timer.label.isEmpty {
+                        Text("What are you working on?")
+                            .foregroundStyle(placeholder)
+                            .allowsHitTesting(false)
+                    }
+                    TextField(placeholder == nil ? "What are you working on?" : "",
+                              text: Binding(get: { timer.label }, set: { timer.setLabel($0) }))
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(leading ? .leading : .center)
+                        .onSubmit {
+                            guard !timer.isRunning else { return }
+                            timer.start()
+                        }
+                }
+            } else {
+                Text(timer.phase == .shortBreak ? "Take a breather" : "Long rest, step away")
+            }
+        }
+        .font(.system(size: size, weight: .medium))
+        .foregroundStyle(theme.label)
+    }
+}
+
+/// Row of small ticks; the brighter, taller one walks left→right as time passes.
+private struct TickMarks: View {
+    let progress: Double
+    let theme: Theme
+    /// On the amp's metal grille: brighter, slightly bolder ticks so they don't vanish in the weave.
+    var bright = false
+    private let count = 7
+
+    var body: some View {
+        let current = min(count - 1, Int(progress * Double(count)))
+        HStack(spacing: 21) {
+            ForEach(0..<count, id: \.self) { i in
+                Capsule()
+                    .fill(i == current ? theme.text : (bright ? Color.white.opacity(0.6) : theme.dim.opacity(0.45)))
+                    .frame(width: bright ? 2 : 1.5, height: i == current ? 6 : 4)
+            }
+        }
+        .frame(height: 6)
+    }
+}
+
+private struct Pill: View {
+    let title: String
+    let theme: Theme
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(theme.text.opacity(0.8))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 5).strokeBorder(theme.dim.opacity(0.5), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Keys
+
+private struct MinusKey: View {
+    @Environment(PomodoroTimer.self) private var timer
+    let theme: Theme
+    let shape: Theme.KeyShape
+
+    var body: some View {
+        Button { timer.adjust(minutes: -5) } label: {
+            Image(systemName: "minus").foregroundStyle(theme.keyIcon)
+        }
+        .keyStyle(face: theme.key, theme: theme, shape: shape, sound: .minus)
+        .help("−5 minutes")
+    }
+}
+
+private struct PlusKey: View {
+    @Environment(PomodoroTimer.self) private var timer
+    let theme: Theme
+    let shape: Theme.KeyShape
+
+    var body: some View {
+        Button { timer.adjust(minutes: 5) } label: {
+            Image(systemName: "plus").foregroundStyle(theme.keyIcon)
+        }
+        .keyStyle(face: theme.key, theme: theme, shape: shape, sound: .plus)
+        .help("+5 minutes")
+    }
+}
+
+private struct PlayKey: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    let theme: Theme
+    let shape: Theme.KeyShape
+
+    var body: some View {
+        Button { timer.toggle() } label: {
+            Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill").foregroundStyle(theme.playIcon)
+        }
+        .keyStyle(face: theme.playFace, theme: theme, shape: shape, sound: .play)
+        .help(timer.isRunning ? "Pause" : "Start")
+    }
+}
+
+private struct GrilleKey: View {
+    @Environment(PomodoroTimer.self) private var timer
+    let theme: Theme
+    var shape: Theme.KeyShape? = nil
+
+    var body: some View {
+        Button { if timer.isOvertime { timer.finish(includeOvertime: false) } } label: { Color.clear }
+            .buttonStyle(GrilleStyle(theme: theme, active: timer.isOvertime, raised: shape == .rubber))
+            .help(timer.isOvertime ? "Stop alarm and finish" : "Speaker")
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func keyStyle(face: Color, theme: Theme, shape: Theme.KeyShape, sound: Click.Sound) -> some View {
+        if shape == .rubber {
+            buttonStyle(RubberKeyStyle(face: face, sound: sound))
+        } else {
+            buttonStyle(KeyStyle(face: face, theme: theme, shape: shape, sound: sound))
+        }
+    }
+}
+
+/// Rubber key shared by the keys and the speaker that sits beside them.
+private enum Rubber {
+    static let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+    static let inset = EdgeInsets(top: 6, leading: 3, bottom: 6, trailing: 3)
+
+    static func shadow(pressed: Bool) -> (opacity: Double, radius: CGFloat, y: CGFloat) {
+        pressed ? (0.3, 0.5, 0.5) : (0.7, 1.5, 2.5)
+    }
+}
+
+/// Soft raised rubber key with a gap around it, like a calculator. Presses down ~1.5pt.
+private struct RubberKeyStyle: ButtonStyle {
+    let face: Color
+    let sound: Click.Sound
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let shadow = Rubber.shadow(pressed: pressed)
+        configuration.label
+            .font(.system(size: 15, weight: .bold))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                Rubber.shape
+                    .fill(LinearGradient(colors: [face.mix(with: .white, by: 0.08), face.mix(with: .black, by: 0.18)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .overlay(Rubber.shape.strokeBorder(.white.opacity(0.07), lineWidth: 1))
+                    .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y)
+            )
+            .offset(y: pressed ? 1.5 : 0)
+            .padding(Rubber.inset)
+            .contentShape(Rectangle())
+            .onChange(of: pressed) { _, isDown in isDown ? Click.play(sound) : Click.release(sound) }
+    }
+}
+
+private struct KeyStyle: ButtonStyle {
+    let face: Color
+    let theme: Theme
+    let shape: Theme.KeyShape
+    let sound: Click.Sound
+
+    private var outline: AnyShape {
+        switch shape {
+        case .pill: AnyShape(Capsule())
+        case .round: AnyShape(Circle())
+        case .small: AnyShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        case .rubber: AnyShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .font(.system(size: shape == .small || shape == .round ? 11 : 15, weight: .bold))
+            .frame(maxWidth: fixedSize?.width ?? .infinity, maxHeight: fixedSize?.height ?? .infinity)
+            .frame(width: fixedSize?.width, height: fixedSize?.height)
+            .background(
+                outline
+                    .fill(face.gradient)
+                    .overlay(outline.stroke(theme.keyHighlight, lineWidth: 1))
+                    .shadow(color: .black.opacity(pressed ? 0.12 : 0.4), radius: pressed ? 0.5 : 2, y: pressed ? 0 : 1.5)
+            )
+            .scaleEffect(pressed ? 0.95 : 1)
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.08), value: pressed)
+            .onChange(of: pressed) { _, isDown in isDown ? Click.play(sound) : Click.release(sound) }
+    }
+
+    private var fixedSize: CGSize? {
+        switch shape {
+        case .round: CGSize(width: 30, height: 30)
+        case .small: CGSize(width: 32, height: 24)
+        default: nil
+        }
+    }
+}
+
+/// Orange speaker grille. `raised`: shaped and lit like a rubber key, sitting in the key row.
+private struct GrilleStyle: ButtonStyle {
+    let theme: Theme
+    let active: Bool
+    var raised = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && active
+        if raised {
+            let shadow = Rubber.shadow(pressed: pressed)
+            DotGrid(dot: .black.opacity(0.45))
+                .background(LinearGradient(colors: [theme.alarm.mix(with: .white, by: 0.06), theme.alarm.mix(with: .black, by: 0.12)],
+                                           startPoint: .top, endPoint: .bottom))
+                .clipShape(Rubber.shape)
+                .overlay(Rubber.shape.strokeBorder(.white.opacity(0.12), lineWidth: 1))
+                .background(Rubber.shape.fill(theme.alarm).shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y))
+                .offset(y: pressed ? 1.5 : 0)
+                .padding(Rubber.inset)
+                .contentShape(Rectangle())
+        } else {
+            DotGrid(dot: .black.opacity(0.45))
+                .background(theme.alarm)
+                .clipShape(RoundedRectangle(cornerRadius: 1.5, style: .continuous))
+                .brightness(pressed ? -0.08 : 0)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+
+// MARK: - Mini timer ("tuck it in the corner")
+
+/// Compact strip for a small Timer window, built from each theme's own parts:
+/// its screen, digits and play key (pill, rubber, round or small) plus its speaker.
+struct MiniDevice: View {
+    let theme: Theme
+
+    var body: some View {
+        GeometryReader { geo in
+            let digits = max(22, min(geo.size.height * 0.4, geo.size.width * 0.16))
+            let keyWidth = max(44, min(geo.size.height * 0.62, 70))
+            switch theme.layout {
+            case .amp:
+                HStack(spacing: 10) {
+                    MiniScreen(theme: theme, digits: digits, onGrille: true)
+                        .background(GrilleWindow(radius: 7))
+                    BrassKnob(size: min(40, geo.size.height - 24))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(Tolex(radius: 12))
+
+            case .keys(let shape):
+                let pill = shape == .pill
+                HStack(spacing: pill ? 8 : 2) {
+                    MiniScreen(theme: theme, digits: digits)
+                        .background(ScreenBackground(theme: theme, radius: pill ? 10 : 6))
+                    PlayKey(theme: theme, shape: shape)
+                        .frame(width: keyWidth, height: pill ? min(40, geo.size.height - 20) : nil)
+                    if theme.grilleAlways {
+                        GrilleKey(theme: theme, shape: shape).frame(width: keyWidth * 0.8)
+                    }
+                }
+                .padding(pill ? 8 : 2)
+                .background(RoundedRectangle(cornerRadius: pill ? 14 : 9, style: .continuous).fill(theme.frame))
+
+            case .radio:
+                // The full Radio's round play button, sitting on the screen beside the digits.
+                HStack(spacing: 6) {
+                    MiniScreen(theme: theme, digits: digits)
+                    PlayKey(theme: theme, shape: .round)
+                }
+                .padding(.trailing, 12)
+                .background(ScreenBackground(theme: theme, radius: 8))
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.frame))
+
+            case .pocket:
+                HStack(spacing: 8) {
+                    MiniScreen(theme: theme, digits: digits)
+                        .background(ScreenBackground(theme: theme, radius: 8))
+                    VStack(spacing: 6) {
+                        DotGrid(dot: theme.dim.opacity(0.35), pitch: 6, size: 3).frame(width: 24, height: 18)
+                        PlayKey(theme: theme, shape: .small)
+                    }
+                }
+                .padding(7)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(theme.frame))
+            }
+        }
+        .clipped() // never spill outside the strip, whatever the window size
+    }
+}
+
+/// Task name + digits, left-aligned, in the theme's digit style.
+private struct MiniScreen: View {
+    @Environment(PomodoroTimer.self) private var timer
+    let theme: Theme
+    let digits: CGFloat
+    var onGrille = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.digits == .sans ? 0 : 5) {
+            Text(caption)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.label)
+                .lineLimit(1)
+            ClockText(text: formatClock(timer.isOvertime ? timer.overtime : timer.remaining),
+                      digits: timer.isOvertime && theme.digits == .sans ? .dots : theme.digits,
+                      size: theme.digits == .sans ? digits : digits * 0.8, color: theme.text)
+        }
+        .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 2.5 : 0)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var caption: String {
+        if timer.isOvertime { return "overtime" }
+        if timer.phase != .focus { return timer.phase == .shortBreak ? "Short break" : "Long break" }
+        return timer.label.isEmpty ? "Focus" : timer.label
+    }
+}
+
+
+// MARK: - Amp (Midnight): retro portable-speaker look
+
+private enum Brass {
+    static let light = Color(red: 0.98, green: 0.87, blue: 0.60)
+    static let mid = Color(red: 0.83, green: 0.66, blue: 0.36)
+    static let deep = Color(red: 0.50, green: 0.36, blue: 0.15)
+}
+
+/// Black body with a subtle leather grain and a soft top highlight.
+struct Tolex: View {
+    var radius: CGFloat = 11 // same corner as the device frame in the earlier Midnight
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(Color(white: 0.075))
+            .overlay(
+                Canvas { ctx, size in
+                    var seed: UInt32 = 0xC0FFEE
+                    let count = Int(size.width * size.height / 12)
+                    for _ in 0..<count {
+                        seed = seed &* 1_664_525 &+ 1_013_904_223
+                        let x = CGFloat(seed % 10_000) / 10_000 * size.width
+                        seed = seed &* 1_664_525 &+ 1_013_904_223
+                        let y = CGFloat(seed % 10_000) / 10_000 * size.height
+                        let light = seed % 3 == 0
+                        ctx.fill(Path(CGRect(x: x, y: y, width: 1, height: 1)),
+                                 with: .color(.white.opacity(light ? 0.06 : 0.03)))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            )
+            .overlay(
+                // Black rim + inner bevel, the same edge as the grille window and the earlier Midnight.
+                RimAndBevel(radius: radius)
+            )
+    }
+}
+
+/// Woven metal speaker grille: two layers of diagonal wires, lit from the top.
+struct WovenGrille: View {
+    var body: some View {
+        Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.05)))
+            let step: CGFloat = 5
+            var d: CGFloat = -size.height
+            while d < size.width + size.height {
+                var under = Path()
+                under.move(to: CGPoint(x: d, y: 0))
+                under.addLine(to: CGPoint(x: d + size.height, y: size.height))
+                ctx.stroke(under, with: .color(Color(white: 0.30)), lineWidth: 1.3)
+                var over = Path()
+                over.move(to: CGPoint(x: d, y: size.height))
+                over.addLine(to: CGPoint(x: d + size.height, y: 0))
+                ctx.stroke(over, with: .color(Color(white: 0.52)), style: StrokeStyle(lineWidth: 1.3, dash: [2.6, 2.4]))
+                d += step
+            }
+        }
+        .overlay(LinearGradient(colors: [.white.opacity(0.10), .clear, .black.opacity(0.35)],
+                                startPoint: .top, endPoint: .bottom))
+    }
+}
+
+/// The grille set into the body with a dark rim.
+struct GrilleWindow: View {
+    var radius: CGFloat = 10
+
+    var body: some View {
+        WovenGrille()
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(RimAndBevel(radius: radius))
+    }
+}
+
+/// The edge measured from the earlier Midnight screen: a 2pt black rim, then just inside it
+/// a light bevel that fades inward over ~3pt (20% → 12% → 8% grey), brighter on the left
+/// than along the top, as if lit from the side.
+struct RimAndBevel: View {
+    let radius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        ZStack {
+            // Measured ring brightness (1pt each), slightly brighter toward the left edge.
+            ForEach(Array([(2.0, 0.19), (3.0, 0.12), (4.0, 0.085)].enumerated()), id: \.offset) { _, ring in
+                shape
+                    .inset(by: ring.0 + 0.5)
+                    .stroke(
+                        LinearGradient(colors: [Color(white: ring.1 * 1.12), Color(white: ring.1 * 0.82)],
+                                       startPoint: .leading, endPoint: .trailing),
+                        lineWidth: 1)
+            }
+            shape.strokeBorder(Color.black, lineWidth: 2)
+        }
+    }
+}
+
+/// Brass play/pause knob.
+private struct BrassKnob: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    var size: CGFloat = 38
+
+    var body: some View {
+        Button { timer.toggle() } label: {
+            Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
+                .font(.system(size: size * 0.32, weight: .bold))
+                .foregroundStyle(Color(red: 0.27, green: 0.18, blue: 0.06))
+        }
+        .buttonStyle(KnobStyle(size: size))
+        .help(timer.isRunning ? "Pause" : "Start")
+    }
+}
+
+private struct KnobStyle: ButtonStyle {
+    let size: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .frame(width: size, height: size)
+            .background(
+                Circle()
+                    .fill(RadialGradient(colors: [Brass.light, Brass.mid, Brass.deep],
+                                         center: UnitPoint(x: 0.35, y: 0.3), startRadius: 1, endRadius: size * 0.7))
+                    .overlay(Circle().strokeBorder(Brass.deep.opacity(0.7), lineWidth: 1))
+                    .shadow(color: .black.opacity(pressed ? 0.3 : 0.7), radius: pressed ? 1 : 2.5, y: pressed ? 0.5 : 1.5)
+            )
+            .brightness(pressed ? -0.06 : 0)
+            .contentShape(Circle())
+            .onChange(of: pressed) { _, isDown in isDown ? Click.play(.play) : Click.release(.play) }
+    }
+}
+
+/// Small round buttons pressed into the top panel (− / +).
+private struct EngravedStyle: ButtonStyle {
+    let sound: Click.Sound
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(Color(white: pressed ? 0.85 : 0.65))
+            .frame(width: 26, height: 26)
+            .background(
+                Circle().fill(Color(white: pressed ? 0.09 : 0.12))
+                    .overlay(Circle().strokeBorder(.white.opacity(0.08), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.6), radius: 1, y: pressed ? 0 : 1)
+            )
+            .contentShape(Circle())
+            .onChange(of: pressed) { _, isDown in isDown ? Click.play(sound) : Click.release(sound) }
+    }
+}
+
+private struct AmpDevice: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    let theme: Theme
+    let tall: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top strip: just the date, left; right side intentionally empty.
+            HStack {
+                Text(ScreenContent.dateFormatter.string(from: .now).uppercased())
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .tracking(1.4)
+                    .foregroundStyle(Color(white: 0.5))
+                Spacer()
+            }
+            .frame(height: 30)
+            .padding(.horizontal, 16)
+
+            ScreenContent(theme: theme, baseHeight: 181 - 24, showHeader: false, onGrille: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(minHeight: 181, maxHeight: tall ? .infinity : 181)
+                .background(GrilleWindow())
+                .padding(.horizontal, 10)
+
+            bottomPanel
+                .frame(height: 56)
+                .padding(.horizontal, 16)
+        }
+        .background(Tolex())
+    }
+
+    /// Like the speaker's control side: red LED bar, then − / brass knob / + centered.
+    private var bottomPanel: some View {
+        ZStack {
+            HStack {
+                LEDBar(progress: preview ? 0.4 : timer.progress, lit: preview || timer.isActive, glowing: timer.isRunning && !preview,
+                       color: theme.alarm)
+                Spacer()
+            }
+            HStack(spacing: 14) {
+                Button { timer.adjust(minutes: -5) } label: { Image(systemName: "minus") }
+                    .buttonStyle(EngravedStyle(sound: .minus))
+                    .help("−5 minutes")
+                BrassKnob()
+                Button { timer.adjust(minutes: 5) } label: { Image(systemName: "plus") }
+                    .buttonStyle(EngravedStyle(sound: .plus))
+                    .help("+5 minutes")
+            }
+        }
+    }
+}
+
+/// Segmented red LED meter in a dark housing; fills up as the session runs.
+private struct LEDBar: View {
+    let progress: Double
+    let lit: Bool
+    let glowing: Bool
+    let color: Color
+    private let segments = 10
+
+    var body: some View {
+        let on = lit ? max(1, Int((progress * Double(segments)).rounded(.up))) : 0
+        HStack(spacing: 1.5) {
+            ForEach(0..<segments, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 0.8)
+                    .fill(i < on ? color : color.opacity(0.18))
+                    .frame(width: 2.5, height: 8)
+            }
+        }
+        .shadow(color: color.opacity(glowing ? 0.8 : 0), radius: 3)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Color.black).overlay(Capsule().strokeBorder(.white.opacity(0.08), lineWidth: 1)))
+        .help("Session progress")
+    }
+}
