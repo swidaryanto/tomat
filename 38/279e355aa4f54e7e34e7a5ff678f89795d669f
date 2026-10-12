@@ -1,0 +1,49 @@
+Sources/Tomat/TaskListView.swift
+  s_714f0236b9d6f7::t_7afe4056aeb221 187,269-272,274-277,279-289
+  s_714f0236b9d6f7::t_0c091f34311ba9 186,221-243,250,262,273,278,290-291
+  s_714f0236b9d6f7::t_f1e4998b214ce4 163-164
+  s_714f0236b9d6f7::t_fa4cd727c444c6 188-191,194
+Sources/Tomat/PomodoroTimer.swift
+  s_714f0236b9d6f7::t_356b386ffcfa16 84-87
+Sources/Tomat/AppDelegate.swift
+  s_714f0236b9d6f7::t_5ef1dcee5eec26 84
+  s_714f0236b9d6f7::t_5e9e6e39ac9a39 112
+  s_714f0236b9d6f7::t_a83f86fca871be 83,85
+  s_714f0236b9d6f7::t_67e505fcd0242f 191
+  s_714f0236b9d6f7::t_356b386ffcfa16 29,128,130,140-143,146,148,153,158-164,166,168-170,176,186-187,209,213,223,226,251,340
+Sources/Tomat/Snapshot.swift
+  s_714f0236b9d6f7::t_902d9d183d59d6 116-117,121-122,126-130,132-137,140-141
+  s_714f0236b9d6f7::t_a83f86fca871be 22,118-120,124-125,138
+  s_714f0236b9d6f7::t_5e8b45e1634554 123,131,139,142
+  s_714f0236b9d6f7::t_d181e3ec21fdcc 148
+  s_714f0236b9d6f7::t_590b3b187e3bca 35,37,40-41,46,79,97-99,105
+  s_714f0236b9d6f7::t_7afe4056aeb221 143-147
+Sources/Tomat/Prefs.swift
+  s_714f0236b9d6f7::t_356b386ffcfa16 3-8,10-11,13,34
+  s_714f0236b9d6f7::t_67e505fcd0242f 33
+Sources/Tomat/SettingsView.swift
+  s_714f0236b9d6f7::t_b349fc60ea522f 17-19,29-55,57-58,62-63,66-67,87,117,148
+  s_714f0236b9d6f7::t_5ef1dcee5eec26 3-4
+  s_714f0236b9d6f7::t_902d9d183d59d6 6-8,12,27,72-81,85-86,88-109,118-124,144-147,157-193
+  s_714f0236b9d6f7::t_160d2fab699fe5 28
+  s_714f0236b9d6f7::t_a83f86fca871be 11,13,21-26,71,149-156
+  s_714f0236b9d6f7::t_0b85b57111e09d 20,194
+Sources/Tomat/ContentView.swift
+  s_714f0236b9d6f7::t_2232ab170915c1 3-4,19,24,32-34,37,41,47,51,57,59,140-142,147-164,167-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "38279e355aa4f54e7e34e7a5ff678f89795d669f",
+  "prompts": {},
+  "sessions": {
+    "s_714f0236b9d6f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "301c8cd9-7305-4e49-ad00-c530f01a5259",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "septianwidar <septian@hypefast.id>"
+    }
+  }
+}
