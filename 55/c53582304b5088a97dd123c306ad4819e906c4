@@ -1,0 +1,63 @@
+.gitignore
+  s_714f0236b9d6f7::t_22ce8a9c7479bb 1-7
+Package.swift
+  s_c6ea13b6b9bec5::t_16d36470f447fc 1-11
+Sources/Tomat/AppDelegate.swift
+  s_714f0236b9d6f7::t_b6e7dc30948ad4 1-417
+Sources/Tomat/ClickSound.swift
+  s_c6ea13b6b9bec5::t_a0efe0c6ea01f9 1-174
+Sources/Tomat/Concepts.swift
+  s_c6ea13b6b9bec5::t_26d132ffca721e 1-258
+Sources/Tomat/ContentView.swift
+  s_714f0236b9d6f7::t_bb30c886ad5e56 1-222
+Sources/Tomat/DeviceView.swift
+  s_714f0236b9d6f7::t_665972e22e994a 1-857
+Sources/Tomat/Digits.swift
+  s_714f0236b9d6f7::t_1bf8a73bcae615 1-246
+Sources/Tomat/Format.swift
+  s_c6ea13b6b9bec5::t_da5c01eecdd4cc 1-13
+Sources/Tomat/MiniTimer.swift
+  s_c6ea13b6b9bec5::t_b63d1af8af7306 1-11
+Sources/Tomat/PomodoroTimer.swift
+  s_714f0236b9d6f7::t_d0a13047f8deae 1-273
+Sources/Tomat/Prefs.swift
+  s_714f0236b9d6f7::t_87bd51adc551ca 1-70
+Sources/Tomat/SettingsView.swift
+  s_714f0236b9d6f7::t_1c7074fab74dc6 1-187
+Sources/Tomat/Snapshot.swift
+  s_714f0236b9d6f7::t_a4ca18ba673702 1-114
+Sources/Tomat/TaskListView.swift
+  s_714f0236b9d6f7::t_8b53f7ac2392cd 1-276
+Sources/Tomat/Theme.swift
+  s_714f0236b9d6f7::t_cb09169bf67472 1-169
+Sources/Tomat/main.swift
+  s_c6ea13b6b9bec5::t_3e57f5dd214a34 1-11
+bundle.sh
+  s_c6ea13b6b9bec5::t_84a601e0212886 1-42
+Sources/Tomat/HotKey.swift
+  s_714f0236b9d6f7::t_f0af9ba1ec8808 1-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "55c53582304b5088a97dd123c306ad4819e906c4",
+  "prompts": {},
+  "sessions": {
+    "s_714f0236b9d6f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "301c8cd9-7305-4e49-ad00-c530f01a5259",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "septianwidar <septian@hypefast.id>"
+    },
+    "s_c6ea13b6b9bec5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "25d045d4-63e6-4b8b-89b4-291f9d84b09b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "septianwidar <septian@hypefast.id>"
+    }
+  }
+}
