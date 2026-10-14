@@ -6,7 +6,7 @@ struct Theme: Identifiable {
     enum Layout: Equatable {
         case keys(KeyShape) // screen on top, row of keys below
         case radio          // digits + round buttons, speaker grille underneath
-        case pocket         // LCD screen in a thick bezel, small keys bottom-right
+        case pocket         // sports stopwatch: pushers on the top edge, LCD below
         case amp            // portable-speaker look: controls on a top panel, digits on a metal grille
     }
 
@@ -147,24 +147,20 @@ struct Theme: Identifiable {
         return t
     }()
 
-    /// Handheld game console: grey LCD with 7-segment digits, little purple keys.
+    /// Sports stopwatch: light grey body, grey-green LCD with segment digits, orange START pusher.
+    /// (id stays "pocket" so saved settings keep working.)
     static let pocket: Theme = {
-        var t = Theme(id: "pocket", name: "Pocket", dark: false)
+        var t = Theme(id: "pocket", name: "Clam", dark: false)
         t.layout = .pocket
         t.digits = .segments
-        t.frame = Color(white: 0.975)
-        t.screen = Color(red: 0.84, green: 0.86, blue: 0.88)
-        t.screenStroke = Color(red: 0.66, green: 0.68, blue: 0.71)
-        t.bezel = 6
-        t.text = Color(white: 0.1)
-        t.label = Color(white: 0.25)
-        t.dim = Color(white: 0.4)
-        t.key = Color(red: 0.72, green: 0.69, blue: 0.93)
-        t.keyHighlight = .white.opacity(0.5)
-        t.keyIcon = Color(red: 0.30, green: 0.25, blue: 0.62)
-        t.playFace = Color(red: 0.42, green: 0.36, blue: 0.86)
+        t.frame = Color(red: 0.89, green: 0.89, blue: 0.87)
+        t.screen = Color(red: 0.79, green: 0.82, blue: 0.75)
+        t.screenStroke = Color(red: 0.58, green: 0.61, blue: 0.55)
+        t.text = Color(red: 0.10, green: 0.12, blue: 0.10)
+        t.label = Color(red: 0.18, green: 0.20, blue: 0.18)
+        t.dim = Color(red: 0.36, green: 0.39, blue: 0.34)
+        t.playFace = Color(red: 0.96, green: 0.55, blue: 0.18)
         t.playIcon = .white
         return t
     }()
 }
-

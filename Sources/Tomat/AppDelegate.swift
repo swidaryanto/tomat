@@ -211,15 +211,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return parts.count == 2 ? NSSize(width: parts[0], height: parts[1]) : nil
     }
 
-    /// Smallest mini strip per theme: room for the digits, the key and (LED) the grille.
-    static func miniMinSize(for theme: Theme) -> NSSize {
-        switch theme.layout {
-        case .keys: NSSize(width: theme.grilleAlways ? 260 : 230, height: 72)
-        case .radio: NSSize(width: 230, height: 72)
-        case .amp: NSSize(width: 300, height: 144) // Midnight: keep the grille window and knob in proportion
-        case .pocket: NSSize(width: 250, height: 84) // speaker dots stack above its key
-        }
-    }
+    /// Smallest mini strip: the same size in every theme, so the digits sit close to the key.
+    static let miniMinWidth: CGFloat = 190
+
+    static func miniMinSize(for theme: Theme) -> NSSize { NSSize(width: miniMinWidth, height: 72) }
 
     /// Never smaller than the layout needs, whatever edge is dragged.
     /// Focus layout: tall enough for the full device → it also needs the device's width.

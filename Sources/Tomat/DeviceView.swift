@@ -101,37 +101,174 @@ private struct RadioDevice: View {
     }
 }
 
-/// LCD in a thick bezel, speaker dots and small keys underneath (Pocket).
+/// Sports stopwatch (Clam): very rounded body, grey-green LCD in a dark frame, and three pushers
+/// sticking out of the top edge (−5, orange START, +5) with their labels printed underneath.
 private struct PocketDevice: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
     let theme: Theme
     let tall: Bool
 
-    var body: some View {
-        VStack(spacing: 12) {
-            ScreenContent(theme: theme, clockSize: 50, showTicks: false, baseHeight: 186 - 24)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(minHeight: 186, maxHeight: tall ? .infinity : 186)
-                .background(ScreenBackground(theme: theme, radius: 12))
+    /// How far the pushers stick out above the body.
+    private static let pusherHeight: CGFloat = 13
 
-            HStack {
-                DotGrid(dot: theme.dim.opacity(0.35), pitch: 6, size: 3)
-                    .frame(width: 30, height: 24)
-                Spacer()
-                HStack(spacing: 6) {
-                    MinusKey(theme: theme, shape: .small)
-                    PlusKey(theme: theme, shape: .small)
-                    PlayKey(theme: theme, shape: .small)
-                }
-            }
-            .padding(.horizontal, 4)
+    var body: some View {
+        let shell = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        VStack(spacing: 6) {
+            Color.clear.frame(height: 14) // room for the printed labels under the pushers
+            ScreenContent(theme: theme, clockSize: 50, baseHeight: 150 - 20)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(minHeight: 150, maxHeight: tall ? .infinity : 150)
+                .background(StopwatchScreen(theme: theme, radius: 10))
+            Text("TOMAT")
+                .font(.system(size: 9, weight: .bold))
+                .tracking(3)
+                .foregroundStyle(theme.dim)
         }
-        .padding(12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(theme.frame)
-                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+            shell.fill(LinearGradient(colors: [theme.frame.mix(with: .white, by: 0.3), theme.frame.mix(with: .black, by: 0.04)],
+                                      startPoint: .top, endPoint: .bottom))
+                .overlay(shell.strokeBorder(.black.opacity(0.08), lineWidth: 1))
+                .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
         )
+        .overlay(alignment: .top) {
+            HStack(alignment: .top) {
+                Button { timer.adjust(minutes: -5) } label: { Text("−5") }
+                    .buttonStyle(PusherStyle(face: Stopwatch.pusher, width: 52, sound: .minus))
+                    .help("−5 minutes")
+                Spacer()
+                Button { timer.toggle() } label: { Text(timer.isRunning && !preview ? "STOP" : "START") }
+                    .buttonStyle(PusherStyle(face: theme.playFace, width: 80, sound: .play))
+                    .help(timer.isRunning ? "Pause" : "Start")
+                Spacer()
+                Button { timer.adjust(minutes: 5) } label: { Text("+5") }
+                    .buttonStyle(PusherStyle(face: Stopwatch.pusher, width: 52, sound: .plus))
+                    .help("+5 minutes")
+            }
+            .padding(.horizontal, 40)
+            .offset(y: -Self.pusherHeight)
+        }
+        .padding(.top, Self.pusherHeight + 12) // clear of the title bar
+    }
+}
+
+private enum Stopwatch {
+    static let pusher = Color(white: 0.70)
+    static let frame = Color(white: 0.30) // dark frame around the LCD
+}
+
+/// The LCD set in a dark frame.
+private struct StopwatchScreen: View {
+    let theme: Theme
+    let radius: CGFloat
+    /// The dark frame's width: 5pt on the device, thinner on the mini strip.
+    var frame: CGFloat = 5
+
+    var body: some View {
+        ScreenBackground(theme: theme, radius: radius)
+            .padding(frame)
+            .background(RoundedRectangle(cornerRadius: radius + frame, style: .continuous).fill(Stopwatch.frame))
+            .padding(-frame)
+    }
+}
+
+/// A stopwatch pusher: a tab sticking out of the body's top edge with its label printed below.
+/// Pressing pushes the tab into the body.
+private struct PusherStyle: ButtonStyle {
+    let face: Color
+    let width: CGFloat
+    let sound: Click.Sound
+
+    func makeBody(configuration: Configuration) -> some View {
+        PusherBody(configuration: configuration, face: face, width: width, sound: sound)
+    }
+}
+
+private struct PusherBody: View {
+    let configuration: ButtonStyleConfiguration
+    let face: Color
+    let width: CGFloat
+    let sound: Click.Sound
+    @State private var hovering = false
+
+    var body: some View {
+        let pressed = configuration.isPressed
+        let tab = UnevenRoundedRectangle(topLeadingRadius: 5, topTrailingRadius: 5, style: .continuous)
+        let tint = hovering && !pressed ? 0.06 : 0 // a touch darker on hover
+        VStack(spacing: 5) {
+            tab.fill(LinearGradient(colors: [face.mix(with: .white, by: 0.15).mix(with: .black, by: tint),
+                                             face.mix(with: .black, by: 0.10 + tint)],
+                                    startPoint: .top, endPoint: .bottom))
+                .overlay(tab.strokeBorder(.black.opacity(0.12), lineWidth: 1))
+                .frame(width: width, height: pressed ? 8 : 13)
+                .frame(height: 13, alignment: .bottom)
+            configuration.label
+                .font(.system(size: 10, weight: .bold))
+                .tracking(1)
+                .foregroundStyle(Color(white: 0.45))
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeOut(duration: 0.06), value: pressed)
+        .onChange(of: pressed) { _, isDown in isDown ? Click.play(sound) : Click.release(sound) }
+    }
+}
+
+/// The mini strip's play key: LED's rubber key, toned down for a light body. A slight lift
+/// that darkens on hover, and presses down flat (1.5pt) when clicked.
+private struct StopwatchPlayKey: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    let theme: Theme
+
+    var body: some View {
+        Button { timer.toggle() } label: {
+            Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(theme.playIcon)
+        }
+        .buttonStyle(MiniKeyStyle(face: theme.playFace))
+        .help(timer.isRunning ? "Pause" : "Start")
+    }
+}
+
+private struct MiniKeyStyle: ButtonStyle {
+    let face: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        MiniKeyBody(configuration: configuration, face: face)
+    }
+}
+
+private struct MiniKeyBody: View {
+    let configuration: ButtonStyleConfiguration
+    let face: Color
+    @State private var hovering = false
+
+    var body: some View {
+        let pressed = configuration.isPressed
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let tint = pressed ? 0.10 : hovering ? 0.05 : 0 // darker on hover, darker still when pressed
+        configuration.label
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                shape
+                    .fill(LinearGradient(colors: [face.mix(with: .white, by: 0.10).mix(with: .black, by: tint),
+                                                  face.mix(with: .black, by: 0.06 + tint)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .overlay(shape.strokeBorder(.black.opacity(hovering || pressed ? 0.14 : 0.08), lineWidth: 1))
+                    .shadow(color: .black.opacity(pressed ? 0 : 0.12), radius: pressed ? 0 : 1, y: pressed ? 0 : 1.5)
+            )
+            .offset(y: pressed ? 1.5 : 0)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.06), value: pressed)
+            .onChange(of: pressed) { _, isDown in isDown ? Click.play(.play) : Click.release(.play) }
     }
 }
 
@@ -578,16 +715,12 @@ struct MiniDevice: View {
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.frame))
 
             case .pocket:
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     MiniScreen(theme: theme, digits: digits)
-                        .background(ScreenBackground(theme: theme, radius: 8))
-                    VStack(spacing: 6) {
-                        DotGrid(dot: theme.dim.opacity(0.35), pitch: 6, size: 3).frame(width: 24, height: 18)
-                        PlayKey(theme: theme, shape: .small)
-                    }
+                        .background(StopwatchScreen(theme: theme, radius: 8, frame: 3).padding(3))
+                    StopwatchPlayKey(theme: theme).frame(width: 44, height: 32)
                 }
-                .padding(7)
-                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(theme.frame))
+                .padding(7) // no body behind: screen and key sit straight on the window
             }
         }
         .clipped() // never spill outside the strip, whatever the window size
@@ -608,12 +741,23 @@ private struct MiniScreen: View {
                 .foregroundStyle(theme.label)
                 .lineLimit(1)
             ClockText(text: formatClock(timer.isOvertime ? timer.overtime : timer.remaining),
-                      digits: timer.isOvertime && theme.digits == .sans ? .dots : theme.digits,
-                      size: theme.digits == .sans ? digits : digits * 0.8, color: theme.text)
+                      digits: style, size: size(for: style), color: theme.text)
         }
         .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 2.5 : 0)
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var style: Theme.Digits { timer.isOvertime && theme.digits == .sans ? .dots : theme.digits }
+
+    /// Every theme's digits come out as tall as LED's dot-matrix digits (7 dots at size / 11).
+    private func size(for style: Theme.Digits) -> CGFloat {
+        let height = digits * 0.8 * 7 / 11
+        switch style {
+        case .dots: return height * 11 / 7
+        case .segments: return height / 0.8 // drawn at size × 0.8
+        case .sans: return height / 0.72     // SF digits are ~0.72 of the font size
+        }
     }
 
     private var caption: String {
@@ -855,3 +999,4 @@ private struct LEDBar: View {
         .help("Session progress")
     }
 }
+
