@@ -29,6 +29,8 @@ enum Pref {
     static let hotkey = "hotkey"
     static let menuBarTask = "menuBarShowsTask"
     static let floatOnTop = "floatOnTop"         // "never" | "running" | "always"
+    static let miniStyle = "miniStyle"           // "device" | "minimal": the mini strip's look
+    static let floatOpacity = "floatOpacity"     // 0.2–1: the window's opacity while it floats, until hovered
     static let tasks = "tasks"
     static let focusSize = "focusWindowSize"    // "w,h" the user last gave the window while focusing
     static let listSize = "listWindowSize"      // "w,h" with the task list showing
@@ -45,6 +47,8 @@ enum Pref {
             hotkey: HotkeyPreset.ctrlOptSpace.rawValue,
             menuBarTask: true,
             floatOnTop: "running",
+            floatOpacity: 0.6,
+            miniStyle: "device",
         ])
     }
 
