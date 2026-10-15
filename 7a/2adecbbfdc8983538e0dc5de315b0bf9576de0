@@ -1,0 +1,39 @@
+Sources/Tomat/ContentView.swift
+  s_bfa544c7004ff1::t_e46131f983859c 208,223-227
+  s_bfa544c7004ff1::t_65f1e18d3f0325 219
+  s_bfa544c7004ff1::t_174b069ca18c3b 63,188,203-207,209-218,220-222,228-234
+  s_bfa544c7004ff1::t_c3b6add992668c 235-237
+Sources/Tomat/Prefs.swift
+  s_bfa544c7004ff1::t_e46131f983859c 32,51
+  s_bfa544c7004ff1::t_65f1e18d3f0325 33
+  s_bfa544c7004ff1::t_174b069ca18c3b 50
+Sources/Tomat/DeviceView.swift
+  s_bfa544c7004ff1::t_96f252fb33bd64 1079
+  s_bfa544c7004ff1::t_e46131f983859c 676,679-686,739-813,837
+Sources/Tomat/SettingsView.swift
+  s_bfa544c7004ff1::t_04e314d8ba8e68 110,114,262
+  s_bfa544c7004ff1::t_e46131f983859c 88,116-122
+  s_bfa544c7004ff1::t_174b069ca18c3b 87,104-106,108-109,111-113,115
+  s_bfa544c7004ff1::t_65f1e18d3f0325 107
+Sources/Tomat/AppDelegate.swift
+  s_bfa544c7004ff1::t_96819d833bfd0a 263-266
+  s_bfa544c7004ff1::t_174b069ca18c3b 12,28,384-404,461-468
+  s_bfa544c7004ff1::t_e46131f983859c 157,168,207,220-240,276
+  s_bfa544c7004ff1::t_4037ca71b47801 469
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7a2adecbbfdc8983538e0dc5de315b0bf9576de0",
+  "prompts": {},
+  "sessions": {
+    "s_bfa544c7004ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6978dc9a-b969-4dd8-a4e9-6f4895d4f166",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
