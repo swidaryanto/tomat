@@ -84,6 +84,8 @@ private struct GeneralSection: View {
     @AppStorage(Pref.hotkey) private var hotkey = HotkeyPreset.ctrlOptSpace.rawValue
     @AppStorage(Pref.menuBarTask) private var menuBarTask = true
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
+    @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
+    @AppStorage(Pref.miniStyle) private var miniStyle = "device"
 
     var body: some View {
         Section {
@@ -98,6 +100,25 @@ private struct GeneralSection: View {
                 Text("Always").tag("always")
             } label: {
                 Label("Float on top", systemImage: "macwindow.on.rectangle")
+            }
+            LabeledContent {
+                HStack(spacing: 8) {
+                    Slider(value: Binding(get: { floatOpacity }, set: { floatOpacity = ($0 * 10).rounded() / 10 }),
+                           in: 0.2...1, step: 0.1)
+                        .frame(width: 130)
+                    Text("\(Int((floatOpacity * 100).rounded()))%").monospacedDigit().frame(width: 34, alignment: .trailing)
+                }
+            } label: {
+                Label("Opacity while floating", systemImage: "circle.lefthalf.filled")
+                Text("Back to solid when you hover over it.")
+            }
+            .disabled(floatOnTop == "never")
+            Picker(selection: $miniStyle) {
+                Text("Device").tag("device")
+                Text("Minimal").tag("minimal")
+            } label: {
+                Label("Mini strip", systemImage: "rectangle.compress.vertical")
+                Text("Minimal shows only the screen; pause appears on hover.")
             }
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
@@ -238,3 +259,4 @@ private struct ThemeSettings: View {
         }
     }
 }
+

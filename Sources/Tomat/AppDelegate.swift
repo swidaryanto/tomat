@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private let timer = PomodoroTimer.shared
     private var statusItem: NSStatusItem!
+    private let hover = HoverWatcher()
     private var mainWindow: NSWindow!
     private var mainContent: NSHostingController<AnyView>!
     private var settingsWindow: NSWindow?
@@ -24,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         setUpStatusItem()
         mainWindow = makeMainWindow()
         watchTitleBarDoubleClicks()
+        watchHover()
         observeTimer()
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppDelegate.shared?.refreshChrome() }
@@ -152,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var minimumSize = NSSize(width: 280, height: 353)
 
     private func applyLayoutIfChanged() {
-        let look = (WindowLayout.current, Pref.string(Pref.theme))
+        let look = (WindowLayout.current, Pref.string(Pref.theme) + "|" + Pref.string(Pref.miniStyle))
         guard let applied = appliedLook else { return applyLayout() }
         guard applied.layout != look.0 || applied.theme != look.1 else { return }
         // Folding the list away (or back) slides; a theme change just snaps.
@@ -163,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// never smaller than what it needs. The top-left corner stays put when switching.
     private func applyLayout(animate: Bool = false) {
         let layout = WindowLayout.current
-        appliedLook = (layout, Pref.string(Pref.theme))
+        appliedLook = (layout, Pref.string(Pref.theme) + "|" + Pref.string(Pref.miniStyle))
         enlargedFrom = nil
         let topLeft = NSPoint(x: mainWindow.frame.minX, y: mainWindow.frame.maxY)
         let theme = Theme.named(Pref.string(Pref.theme))
@@ -202,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let frame = NSRect(x: topLeft.x, y: topLeft.y - size.height, width: size.width, height: size.height)
         mainWindow.setFrame(frame, display: true, animate: animate && mainWindow.isVisible)
         updateMiniState()
+        snapToMinimalStrip(animate: false)
     }
 
     private func sizeKey(for layout: WindowLayout) -> String { layout == .focus ? Pref.focusSize : Pref.listSize }
@@ -214,7 +217,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Smallest mini strip: the same size in every theme, so the digits sit close to the key.
     static let miniMinWidth: CGFloat = 190
 
-    static func miniMinSize(for theme: Theme) -> NSSize { NSSize(width: miniMinWidth, height: 72) }
+    static func miniMinSize(for theme: Theme) -> NSSize {
+        guard Pref.string(Pref.miniStyle) == "minimal" else { return NSSize(width: miniMinWidth, height: 72) }
+        // Minimal: exactly the screen around the digits (plus the window's 5pt margin).
+        let strip = NSHostingView(rootView: MinimalStrip(theme: theme).padding(5).environment(PomodoroTimer.shared))
+        let fit = strip.fittingSize
+        return NSSize(width: ceil(fit.width), height: ceil(fit.height))
+    }
+
+    /// The minimal strip hugs its digits: whenever it's showing, the window snaps to its size,
+    /// keeping the side nearest the screen edge so a strip tucked in a corner stays there.
+    private func snapToMinimalStrip(animate: Bool) {
+        guard Pref.string(Pref.miniStyle) == "minimal", WindowState.shared.isMini else { return }
+        let size = Self.miniMinSize(for: Theme.named(Pref.string(Pref.theme)))
+        let f = mainWindow.frame
+        guard abs(f.width - size.width) > 0.5 || abs(f.height - size.height) > 0.5 else { return }
+        let screen = (mainWindow.screen ?? NSScreen.main)?.visibleFrame ?? f
+        let keepRight = screen.maxX - f.maxX < f.minX - screen.minX
+        let frame = NSRect(x: keepRight ? f.maxX - size.width : f.minX, y: f.maxY - size.height,
+                           width: size.width, height: size.height)
+        mainWindow.setFrame(frame, display: true, animate: animate)
+    }
 
     /// Never smaller than the layout needs, whatever edge is dragged.
     /// Focus layout: tall enough for the full device → it also needs the device's width.
@@ -237,6 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let mini = WindowLayout.current == .focus && mainWindow.frame.height < timerNaturalSize.height - 0.5
         guard WindowState.shared.isMini != mini else { return }
         WindowState.shared.isMini = mini
+        // The strip has no title bar (its buttons are hidden): cancel the title bar's inset so
+        // SwiftUI lays the strip out over the whole window instead of pushing it down.
+        let titleBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
+        mainContent.view.additionalSafeAreaInsets = NSEdgeInsets(top: mini ? -titleBar : 0, left: 0, bottom: 0, right: 0)
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             mainWindow.standardWindowButton(kind)?.isHidden = mini
         }
@@ -246,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func windowDidEndLiveResize(_ notification: Notification) {
         guard notification.object as? NSWindow === mainWindow else { return }
         enlargedFrom = nil
+        snapToMinimalStrip(animate: true)
         let f = mainWindow.frame
         UserDefaults.standard.set("\(Int(f.width)),\(Int(f.height))", forKey: sizeKey(for: WindowLayout.current))
     }
@@ -353,6 +381,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let float = Pref.string(Pref.floatOnTop)
         mainWindow.level = (float == "always" || (float == "running" && timer.isRunning)) ? .floating : .normal
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
+        applyOpacity()
+    }
+
+    /// While floating over other windows the timer fades to the chosen opacity,
+    /// and turns solid again while the pointer is over it.
+    private func applyOpacity(animated: Bool = false) {
+        let alpha = mainWindow.level == .floating && !hover.inside ? CGFloat(Pref.double(Pref.floatOpacity)) : 1
+        guard abs(mainWindow.alphaValue - alpha) > 0.001 else { return }
+        if animated {
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.2; mainWindow.animator().alphaValue = alpha }
+        } else {
+            mainWindow.alphaValue = alpha
+        }
+    }
+
+    /// Tracks the pointer over the whole window, title bar included.
+    private func watchHover() {
+        hover.onChange = { [weak self] in self?.applyOpacity(animated: true) }
+        guard let frameView = mainWindow.contentView?.superview else { return }
+        frameView.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                                 owner: hover, userInfo: nil))
     }
 
     /// "Task | 25:00" like a tiny status display, or icon + time, or just the icon when idle.
@@ -408,4 +457,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item.submenu = menu
         return item
     }
+}
+
+/// Receives the main window's mouse-entered/exited events.
+final class HoverWatcher: NSResponder {
+    private(set) var inside = false
+    var onChange: () -> Void = {}
+
+    override func mouseEntered(with event: NSEvent) { inside = true; onChange() }
+    override func mouseExited(with event: NSEvent) { inside = false; onChange() }
 }

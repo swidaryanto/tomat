@@ -673,8 +673,17 @@ private struct GrilleStyle: ButtonStyle {
 /// its screen, digits and play key (pill, rubber, round or small) plus its speaker.
 struct MiniDevice: View {
     let theme: Theme
+    @AppStorage(Pref.miniStyle) private var miniStyle = "device"
 
     var body: some View {
+        if miniStyle == "minimal" {
+            MinimalStrip(theme: theme)
+        } else {
+            device
+        }
+    }
+
+    private var device: some View {
         GeometryReader { geo in
             let digits = max(22, min(geo.size.height * 0.4, geo.size.width * 0.16))
             let keyWidth = max(44, min(geo.size.height * 0.62, 70))
@@ -727,6 +736,81 @@ struct MiniDevice: View {
     }
 }
 
+/// Every theme's mini digits come out as tall as LED's dot-matrix digits (7 dots at size / 11).
+private func miniClockSize(_ style: Theme.Digits, digits: CGFloat) -> CGFloat {
+    let height = digits * 0.8 * 7 / 11
+    switch style {
+    case .dots: return height * 11 / 7
+    case .segments: return height / 0.8 // drawn at size × 0.8
+    case .sans: return height / 0.72     // SF digits are ~0.72 of the font size
+    }
+}
+
+/// "Minimal" mini strip: only the theme's screen with the task name and digits, as narrow as
+/// the digits (the name is cut short). Hovering dims it and shows pause / play in the middle.
+struct MinimalStrip: View {
+    @Environment(PomodoroTimer.self) private var timer
+    let theme: Theme
+    @State private var hovering = false
+
+    var body: some View {
+        let style = timer.isOvertime && theme.digits == .sans ? .dots : theme.digits
+        let onGrille = theme.layout == .amp
+        VStack(alignment: .leading, spacing: style == .sans ? 0 : 5) {
+            Color.clear.frame(height: 15) // the task name sits here, as an overlay that never widens the strip
+            ClockText(text: formatClock(timer.isOvertime ? timer.overtime : timer.remaining), digits: style,
+                      size: miniClockSize(style, digits: 28.8), color: theme.text)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+            Text(caption)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.label)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 2.5 : 0)
+        .padding(12)
+        .frame(maxHeight: .infinity)
+        .background(screen)
+        .overlay {
+            if hovering {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.45))
+                        .allowsHitTesting(false) // the rest of the strip still drags the window
+                    Button { timer.toggle() } label: {
+                        Image(systemName: timer.isRunning ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(timer.isRunning ? "Pause" : "Start")
+                }
+                .transition(.opacity)
+            }
+        }
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+    }
+
+    @ViewBuilder private var screen: some View {
+        switch theme.layout {
+        case .amp: GrilleWindow(radius: 8)
+        case .pocket: StopwatchScreen(theme: theme, radius: 8, frame: 3).padding(3)
+        default: ScreenBackground(theme: theme, radius: 8)
+        }
+    }
+
+    private var caption: String {
+        if timer.isOvertime { return "overtime" }
+        if timer.phase != .focus { return timer.phase == .shortBreak ? "Short break" : "Long break" }
+        return timer.label.isEmpty ? "Focus" : timer.label
+    }
+}
+
 /// Task name + digits, left-aligned, in the theme's digit style.
 private struct MiniScreen: View {
     @Environment(PomodoroTimer.self) private var timer
@@ -750,15 +834,7 @@ private struct MiniScreen: View {
 
     private var style: Theme.Digits { timer.isOvertime && theme.digits == .sans ? .dots : theme.digits }
 
-    /// Every theme's digits come out as tall as LED's dot-matrix digits (7 dots at size / 11).
-    private func size(for style: Theme.Digits) -> CGFloat {
-        let height = digits * 0.8 * 7 / 11
-        switch style {
-        case .dots: return height * 11 / 7
-        case .segments: return height / 0.8 // drawn at size × 0.8
-        case .sans: return height / 0.72     // SF digits are ~0.72 of the font size
-        }
-    }
+    private func size(for style: Theme.Digits) -> CGFloat { miniClockSize(style, digits: digits) }
 
     private var caption: String {
         if timer.isOvertime { return "overtime" }
@@ -999,4 +1075,5 @@ private struct LEDBar: View {
         .help("Session progress")
     }
 }
+
 

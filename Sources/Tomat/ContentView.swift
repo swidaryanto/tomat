@@ -60,6 +60,7 @@ struct ContentView: View {
         // A background (not a ZStack layer) so the timer-only window can size to its content.
         .background(theme.panel.ignoresSafeArea()) // also behind the transparent title bar
         .preferredColorScheme(theme.isDark ? .dark : .light)
+        .contextMenu { WindowMenuItems(opacity: true) } // right-click anywhere (task rows have their own)
     }
 
     private var hairline: some View {
@@ -184,16 +185,7 @@ private struct MoreMenu: View {
 
     var body: some View {
         Menu {
-            Button("Reset Timer") { timer.reset() }
-            Button("Focus") { timer.select(.focus) }
-            Button("Short Break") { timer.select(.shortBreak) }
-            Button("Long Break") { timer.select(.longBreak) }
-            Divider()
-            Button("Settings…") { AppDelegate.shared?.showSettings() }
-            Button("Quit Tomat") {
-                // Let the "game over" jingle finish before the app disappears.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
-            }
+            WindowMenuItems()
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .bold))
@@ -205,6 +197,41 @@ private struct MoreMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+}
+
+/// Timer actions shared by the ••• menu and the right-click menu, which also has Opacity.
+private struct WindowMenuItems: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
+    @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
+    @AppStorage(Pref.miniStyle) private var miniStyle = "device"
+    var opacity = false
+
+    var body: some View {
+        Button("Reset Timer") { timer.reset() }
+        Button("Focus") { timer.select(.focus) }
+        Button("Short Break") { timer.select(.shortBreak) }
+        Button("Long Break") { timer.select(.longBreak) }
+        Divider()
+        if opacity {
+            Picker("Opacity", selection: $floatOpacity) {
+                ForEach([1.0, 0.8, 0.6, 0.4, 0.2], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
+            }
+            .pickerStyle(.menu)
+            .disabled(floatOnTop == "never") // only applies while the window floats
+            Picker("Mini Strip", selection: $miniStyle) {
+                Text("Device").tag("device")
+                Text("Minimal").tag("minimal")
+            }
+            .pickerStyle(.menu)
+            Divider()
+        }
+        Button("Settings…") { AppDelegate.shared?.showSettings() }
+        Button("Quit Tomat") {
+            // Let the "game over" jingle finish before the app disappears.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+        }
     }
 }
 
