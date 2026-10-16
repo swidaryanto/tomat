@@ -49,4 +49,4 @@ The snapshot has no title bar, so the ••• menu appears to overlap the devi
 | `Sources/Tomat/TaskListView.swift` | Task list |
 | `Sources/Tomat/SettingsView.swift` | Settings (General, Sounds, Themes) |
 | `Sources/Tomat/Snapshot.swift` | The dev render flags |
-| `design/` | Mock-ups and reference images |
+| `design/` | Reference images: tomato concepts, the draft app icon, Midnight references |
