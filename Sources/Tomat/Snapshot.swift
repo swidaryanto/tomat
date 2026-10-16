@@ -1,5 +1,7 @@
 import SwiftUI
 
+#if DEV_TOOLS
+
 /// Dev helper: `Tomat.app/Contents/MacOS/Tomat --snapshot <dir>` renders the popover
 /// in every theme to PNGs and quits. Handy for checking themes without clicking around.
 /// (Text fields render as placeholders: ImageRenderer can't draw AppKit-backed controls.)
@@ -145,4 +147,11 @@ extension Snapshot {
     }
 }
 
+#else
 
+/// App Store builds leave the render flags out; views still ask whether a snapshot is running.
+enum Snapshot {
+    static let isActive = false
+}
+
+#endif

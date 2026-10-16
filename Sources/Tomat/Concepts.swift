@@ -1,5 +1,7 @@
 import SwiftUI
 
+#if DEV_TOOLS
+
 // Design exploration for Tomat's own identity (tomato kitchen timer).
 // Static mock-ups only, rendered with `Tomat --concepts <dir>`; nothing here is wired to the app.
 
@@ -256,3 +258,5 @@ enum ConceptRenderer {
         exit(0)
     }
 }
+
+#endif

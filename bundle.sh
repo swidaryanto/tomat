@@ -13,7 +13,8 @@ else
     if [[ -n "$CLT_SDK" ]]; then export SDKROOT="$CLT_SDK"; fi
 fi
 
-swift build -c release
+# DEV_TOOLS keeps the render flags (--snapshot, ...) in local builds; App Store builds leave it out.
+swift build -c release -Xswiftc -DDEV_TOOLS
 
 APP="build/Tomat.app"
 rm -rf "$APP"
@@ -34,6 +35,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
+    <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+    <key>ITSAppUsesNonExemptEncryption</key><false/>
+    <key>NSHumanReadableCopyright</key><string>© 2026 Septian Widaryanto</string>
 </dict>
 </plist>
 PLIST
