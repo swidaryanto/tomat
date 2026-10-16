@@ -6,7 +6,7 @@ struct Theme: Identifiable {
     enum Layout: Equatable {
         case keys(KeyShape) // screen on top, row of keys below
         case radio          // digits + round buttons, speaker grille underneath
-        case pocket         // sports stopwatch: pushers on the top edge, LCD below
+        case stopwatch      // sports stopwatch: pushers on the top edge, LCD below
         case amp            // portable-speaker look: controls on a top panel, digits on a metal grille
     }
 
@@ -63,7 +63,7 @@ struct Theme: Identifiable {
         }
     }
 
-    static let all: [Theme] = [midnight, console, consoleLight, led, radio, pocket]
+    static let all: [Theme] = [midnight, console, consoleLight, led, radio, stopwatch]
 
     static func named(_ id: String) -> Theme { all.first { $0.id == id } ?? midnight }
 
@@ -149,9 +149,9 @@ struct Theme: Identifiable {
 
     /// Sports stopwatch: light grey body, grey-green LCD with segment digits, orange START pusher.
     /// (id stays "pocket" so saved settings keep working.)
-    static let pocket: Theme = {
-        var t = Theme(id: "pocket", name: "Clam", dark: false)
-        t.layout = .pocket
+    static let stopwatch: Theme = {
+        var t = Theme(id: "pocket", name: "Stopwatch", dark: false)
+        t.layout = .stopwatch
         t.digits = .segments
         t.frame = Color(red: 0.89, green: 0.89, blue: 0.87)
         t.screen = Color(red: 0.79, green: 0.82, blue: 0.75)

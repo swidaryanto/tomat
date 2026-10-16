@@ -8,7 +8,7 @@ A Pomodoro timer that lives in the macOS menu bar. Each theme draws the timer as
 - **Task list**: give each task its own time box; ticking one off moves the timer on to the next.
 - **Focus mode**: while a session runs the list folds away to a "Now / Up next" strip. Shrink the window and it becomes a compact mini strip.
 - **Overtime**: when time runs out the timer keeps counting, so you can discard or include the extra minutes.
-- **Themes**: Midnight, Graphite, Graphite Light, LED, Radio and Clam.
+- **Themes**: Midnight, Graphite, Graphite Light, LED, Radio and Stopwatch.
 - **Global shortcut**: ⌃⌥Space starts and pauses the timer from anywhere (⇧⌘Space or ⌃⌥P in Settings).
 
 ## Requirements
