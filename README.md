@@ -27,6 +27,10 @@ Quit the running copy first (`pkill -x Tomat`), otherwise `open` just brings the
 
 Tomat has no Dock icon: click its timer icon in the menu bar to open it (it shows the task and time left while running), and use ⌘, for Settings.
 
+### App Store build
+
+`Tomat.xcodeproj` builds the sandboxed App Store version (App Sandbox, privacy manifest, app icon, Info.plist from `App/`). Open it in Xcode, set your team under Signing & Capabilities, then Product → Archive. The Release configuration leaves the dev flags out; `./bundle.sh` keeps them in (`-DDEV_TOOLS`).
+
 ## Dev flags
 
 Render the UI to PNGs without clicking around. Neither flag touches your saved settings or tasks.
@@ -49,4 +53,5 @@ The snapshot has no title bar, so the ••• menu appears to overlap the devi
 | `Sources/Tomat/TaskListView.swift` | Task list |
 | `Sources/Tomat/SettingsView.swift` | Settings (General, Sounds, Themes) |
 | `Sources/Tomat/Snapshot.swift` | The dev render flags |
+| `App/` | Info.plist, entitlements, privacy manifest and app icon for the Xcode build |
 | `design/` | Reference images: tomato concepts, the draft app icon, Midnight references |

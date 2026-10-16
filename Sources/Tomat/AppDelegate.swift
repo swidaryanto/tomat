@@ -18,8 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
         Pref.registerDefaults()
+        #if DEV_TOOLS
         Snapshot.runIfRequested()
         ConceptRenderer.runIfRequested()
+        #endif
 
         NSApp.mainMenu = makeMainMenu()
         setUpStatusItem()
@@ -39,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         showMain()
 
+        #if DEV_TOOLS
         if ProcessInfo.processInfo.environment["TOMAT_DEBUG_CHROME"] != nil {
             // Dev aid: print where the window chrome ended up, then quit.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -53,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 exit(0)
             }
         }
+        #endif
 
         // UNUserNotificationCenter crashes when run as a bare binary (no bundle), e.g. `swift run`.
         guard Bundle.main.bundleIdentifier != nil else { return }
@@ -305,17 +309,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Double-clicks in the empty title bar strip (not the traffic lights or the ••• menu).
     private func watchTitleBarDoubleClicks() {
         NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
-            MainActor.assumeIsolated {
-                guard event.clickCount == 2, let delegate = AppDelegate.shared,
-                      let window = delegate.mainWindow, event.window === window else { return event }
-                let p = event.locationInWindow
+            // Read the event out here: NSEvent isn't Sendable, so it can't go into the closure below.
+            guard event.clickCount == 2 else { return event }
+            let p = event.locationInWindow
+            let clicked = event.window
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                guard let delegate = AppDelegate.shared, let window = delegate.mainWindow,
+                      clicked === window else { return false }
                 let titleBar = window.frame.height - window.contentLayoutRect.height
                 let inStrip = p.y >= window.frame.height - titleBar
                     && p.x > 80 && p.x < window.frame.width - 50
-                guard inStrip else { return event }
+                guard inStrip else { return false }
                 delegate.toggleEnlarged()
-                return nil
+                return true
             }
+            return handled ? nil : event
         }
     }
 
