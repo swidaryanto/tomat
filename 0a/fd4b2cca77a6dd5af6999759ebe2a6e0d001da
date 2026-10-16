@@ -1,0 +1,22 @@
+Sources/Tomat/MenuBarIcons.swift
+  s_bfa544c7004ff1::t_9a67f69c57dd41 1-81
+Sources/Tomat/AppDelegate.swift
+  s_bfa544c7004ff1::t_9a67f69c57dd41 421,423-425,427,429-432
+  s_bfa544c7004ff1::t_4edba52c95a722 428
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0afd4b2cca77a6dd5af6999759ebe2a6e0d001da",
+  "prompts": {},
+  "sessions": {
+    "s_bfa544c7004ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6978dc9a-b969-4dd8-a4e9-6f4895d4f166",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
