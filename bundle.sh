@@ -37,7 +37,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
-    <key>NSHumanReadableCopyright</key><string>© 2026 Septian Widaryanto</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 M. Septian Widaryanto</string>
 </dict>
 </plist>
 PLIST
