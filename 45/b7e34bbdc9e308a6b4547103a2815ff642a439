@@ -1,0 +1,21 @@
+App/Info.plist
+  s_bfa544c7004ff1::t_3249b4075d0cfe 17
+bundle.sh
+  s_bfa544c7004ff1::t_70944cb21f3152 40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "45b7e34bbdc9e308a6b4547103a2815ff642a439",
+  "prompts": {},
+  "sessions": {
+    "s_bfa544c7004ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6978dc9a-b969-4dd8-a4e9-6f4895d4f166",
+        "model": "unknown"
+      },
+      "human_author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
