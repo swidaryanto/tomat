@@ -1,0 +1,42 @@
+App/Info.plist
+  s_bfa544c7004ff1::t_b0d7eef8e62ce8 1-19
+bundle.sh
+  s_bfa544c7004ff1::t_a5c291cc48f32b 16-17,38-40
+README.md
+  s_bfa544c7004ff1::t_66ca87e5a90f6c 30-33,56
+App/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
+  s_bfa544c7004ff1::t_6725a1534937ae 1-68
+App/Tomat.entitlements
+  s_bfa544c7004ff1::t_b0d7eef8e62ce8 1-7
+App/Resources/Assets.xcassets/Contents.json
+  s_bfa544c7004ff1::t_6725a1534937ae 1-6
+Sources/Tomat/AppDelegate.swift
+  s_bfa544c7004ff1::t_f2b90ca55eeac4 21,24,44,59,312-318,322,324,326
+Tomat.xcodeproj/project.pbxproj
+  s_bfa544c7004ff1::t_ed57b8254a7db1 17
+  s_bfa544c7004ff1::t_285d00b4d275ad 1-16,18-242
+Sources/Tomat/Concepts.swift
+  s_bfa544c7004ff1::t_f2b90ca55eeac4 3-4,261-262
+App/Resources/PrivacyInfo.xcprivacy
+  s_bfa544c7004ff1::t_b0d7eef8e62ce8 1-17
+.gitignore
+  s_bfa544c7004ff1::t_66ca87e5a90f6c 8-9
+Sources/Tomat/Snapshot.swift
+  s_bfa544c7004ff1::t_f2b90ca55eeac4 3-4,150-155,157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "23e2a284ee1dd7ee64a234666f9d0cd6e00eef3c",
+  "prompts": {},
+  "sessions": {
+    "s_bfa544c7004ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6978dc9a-b969-4dd8-a4e9-6f4895d4f166",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
