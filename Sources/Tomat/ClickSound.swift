@@ -3,7 +3,7 @@ import AppKit
 /// Sounds, synthesized once as in-memory WAVs.
 /// - The three device keys (−, +, ▶) sound like game-controller buttons: a crisp plastic tick on
 ///   press and a softer one on release. Respects the Sound toggle and button volume.
-/// - Alarms (time up, overtime, focus chime) stay 8-bit melodies and always play.
+/// - Alarms (time up, overtime) stay 8-bit melodies; the focus chime is a kitchen timer's ticks. All always play.
 @MainActor
 enum Click {
     static var isEnabled: Bool { Pref.bool(Pref.clickSound) }
@@ -44,8 +44,8 @@ enum Click {
             case .breakDone: melody([(988, 0.08), (0, 0.07), (988, 0.08), (0, 0.07), (1319, 0.25)], volume: 0.42)
             // Every overtime minute: soft two-note ping.
             case .overtime: melody([(1319, 0.06), (988, 0.14)], volume: 0.24)
-            // Focus interval chime: very soft high bell.
-            case .chime: melody([(1568, 0.05), (2093, 0.16)], volume: 0.18)
+            // Focus interval chime: three wind-up kitchen timer ticks, the last one a bit lower.
+            case .chime: kitchenTicks(peak: 0.35)
             }
         }
     }
@@ -156,6 +156,23 @@ private func melody(_ notes: [(freq: Double, length: Double)], volume: Double) -
         }
     }
     return NSSound(data: wav(samples, peak: nil))
+}
+
+/// Mechanical ticks (~35ms each, 160ms apart): a noise click for the escapement plus a short metal ring.
+private func kitchenTicks(peak: Double) -> NSSound? {
+    var samples = [Double]()
+    var seed: UInt32 = 0x7A5C_0FFE
+    for (n, ring) in [2600.0, 2600, 2200].enumerated() {
+        let count = Int(sampleRate * 0.035)
+        for i in 0..<count {
+            let t = Double(i) / sampleRate
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let noise = Double(seed >> 8) / Double(1 << 24) * 2 - 1
+            samples.append(noise * exp(-t / 0.0015) + 0.6 * sin(2 * .pi * ring * t) * exp(-t / 0.006))
+        }
+        if n < 2 { samples += [Double](repeating: 0, count: Int(sampleRate * 0.16)) }
+    }
+    return NSSound(data: wav(samples, peak: peak))
 }
 
 /// 16-bit mono WAV. `peak` normalizes the loudest sample to that level.
