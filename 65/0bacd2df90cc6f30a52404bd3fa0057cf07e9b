@@ -1,0 +1,21 @@
+Sources/Tomat/ClickSound.swift
+  s_bfa544c7004ff1::t_435acf44cb8c64 174-175
+  s_bfa544c7004ff1::t_04904c024c3257 6,47-48,161-173
+  s_bfa544c7004ff1::t_9a2120b61e9160 176-177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "650bacd2df90cc6f30a52404bd3fa0057cf07e9b",
+  "prompts": {},
+  "sessions": {
+    "s_bfa544c7004ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6978dc9a-b969-4dd8-a4e9-6f4895d4f166",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
