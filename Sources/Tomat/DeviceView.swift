@@ -22,7 +22,7 @@ struct DeviceView: View {
         case .keys(let shape): KeysDevice(theme: theme, shape: shape, tall: tall)
         case .amp: AmpDevice(theme: theme, tall: tall)
         case .radio: RadioDevice(theme: theme, tall: tall)
-        case .pocket: PocketDevice(theme: theme, tall: tall)
+        case .stopwatch: StopwatchDevice(theme: theme, tall: tall)
         }
     }
 }
@@ -101,9 +101,9 @@ private struct RadioDevice: View {
     }
 }
 
-/// Sports stopwatch (Clam): very rounded body, grey-green LCD in a dark frame, and three pushers
+/// Sports stopwatch: very rounded body, grey-green LCD in a dark frame, and three pushers
 /// sticking out of the top edge (−5, orange START, +5) with their labels printed underneath.
-private struct PocketDevice: View {
+private struct StopwatchDevice: View {
     @Environment(PomodoroTimer.self) private var timer
     @Environment(\.isThemePreview) private var preview
     let theme: Theme
@@ -723,7 +723,7 @@ struct MiniDevice: View {
                 .padding(4)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.frame))
 
-            case .pocket:
+            case .stopwatch:
                 HStack(spacing: 10) {
                     MiniScreen(theme: theme, digits: digits)
                         .background(StopwatchScreen(theme: theme, radius: 8, frame: 3).padding(3))
@@ -799,7 +799,7 @@ struct MinimalStrip: View {
     @ViewBuilder private var screen: some View {
         switch theme.layout {
         case .amp: GrilleWindow(radius: 8)
-        case .pocket: StopwatchScreen(theme: theme, radius: 8, frame: 3).padding(3)
+        case .stopwatch: StopwatchScreen(theme: theme, radius: 8, frame: 3).padding(3)
         default: ScreenBackground(theme: theme, radius: 8)
         }
     }
