@@ -418,13 +418,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let time = timer.isOvertime ? "+" + formatClock(timer.overtime) : formatClock(timer.remaining)
 
         if Pref.bool(Pref.menuBarTask), timer.phase == .focus, !timer.label.isEmpty {
-            button.image = nil
+            // "Task [23:54]": the time sits in a filled box after the title.
             let label = timer.label.count > 18 ? String(timer.label.prefix(17)) + "…" : timer.label
-            button.title = "\(label) | \(time)"
+            button.imagePosition = .imageTrailing
+            button.image = TimeBadge.image(time)
+            button.title = label + " "
         } else {
-            let symbol = timer.phase == .focus ? "timer" : "cup.and.saucer"
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Tomat")
-            button.title = timer.isActive ? " " + time : ""
+            let icon = timer.phase == .focus
+                ? TomatoIcon.image
+                : NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: "Tomat")!
+            button.imagePosition = .imageLeading
+            button.image = timer.isActive ? TimeBadge.image(time, after: icon) : icon
+            button.title = ""
         }
     }
 
