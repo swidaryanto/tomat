@@ -1,0 +1,24 @@
+Sources/Tomat/Theme.swift
+  s_bfa544c7004ff1::t_9f4e452b98122b 66,152-154
+  s_bfa544c7004ff1::t_861ecd7b0de6d5 9
+Sources/Tomat/DeviceView.swift
+  s_bfa544c7004ff1::t_9f4e452b98122b 25,104,106,726,802
+README.md
+  s_bfa544c7004ff1::t_9f4e452b98122b 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d4ac94954eaa16a12ee8839f9ca804d7c2886b82",
+  "prompts": {},
+  "sessions": {
+    "s_bfa544c7004ff1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6978dc9a-b969-4dd8-a4e9-6f4895d4f166",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
