@@ -5,13 +5,13 @@ import SwiftUI
 struct Theme: Identifiable {
     enum Layout: Equatable {
         case keys(KeyShape) // screen on top, row of keys below
-        case radio          // digits + round buttons, speaker grille underneath
+        case radio          // tuning dial on top, digits + −/+ + knob, speaker grille underneath
         case stopwatch      // sports stopwatch: pushers on the top edge, LCD below
         case amp            // portable-speaker look: controls on a top panel, digits on a metal grille
     }
 
     // rubber: soft raised keys with gaps (LED).
-    enum KeyShape { case pill, round, small, rubber }
+    enum KeyShape { case pill, capsule, small, rubber }
     enum Digits { case sans, dots, segments }
 
     let id: String
@@ -132,18 +132,21 @@ struct Theme: Identifiable {
         return t
     }()
 
-    /// Cream radio: big digits left, round buttons right, speaker holes underneath.
+    /// Cream 60s tuning radio: dial window with a red needle, big digits, knurled knob, dotted grille.
     static let radio: Theme = {
         var t = Theme(id: "radio", name: "Radio", dark: false)
         t.layout = .radio
-        t.frame = .white
-        t.screen = Color(red: 0.91, green: 0.91, blue: 0.89)
-        t.screenStroke = Color(white: 0.82)
-        t.text = Color(white: 0.2)
-        t.label = Color(white: 0.3)
-        t.key = Color(white: 0.9)
-        t.keyIcon = Color(white: 0.5)
-        t.playFace = Color(red: 0.90, green: 0.78, blue: 0.28)
+        t.frame = Color(red: 0.94, green: 0.91, blue: 0.84)        // cream body
+        t.screen = Color(red: 1.0, green: 0.97, blue: 0.86)        // dial glass
+        t.screenStroke = Color(white: 0.62)
+        t.text = Color(red: 0.22, green: 0.19, blue: 0.15)
+        t.label = Color(red: 0.36, green: 0.32, blue: 0.27)
+        t.dim = Color(red: 0.45, green: 0.41, blue: 0.35)
+        t.key = .white
+        t.keyHighlight = .black.opacity(0.15)
+        t.keyIcon = Color(red: 0.40, green: 0.36, blue: 0.31)
+        t.playFace = Color(white: 0.30)                             // knob's knurled ring
+        t.playIcon = Color(red: 0.22, green: 0.19, blue: 0.15)
         return t
     }()
 
