@@ -73,32 +73,147 @@ private struct KeysDevice: View {
     }
 }
 
-/// Digits left with round buttons on the same row, speaker holes underneath (Radio).
+/// 60s tuning radio (Radio): a dial whose red needle walks across the session, digits with −/+
+/// and a knurled tuning knob (play) on one row, speaker holes in a sunken panel underneath.
 private struct RadioDevice: View {
     let theme: Theme
     let tall: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScreenContent(theme: theme, leading: true, clockSize: tall ? 42 : 46, showTicks: false, roundKeys: true,
-                          baseHeight: 150 - 24)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .frame(minHeight: 150, maxHeight: tall ? .infinity : 150)
-
-            Rectangle().fill(theme.screenStroke).frame(height: 1)
-            DotGrid(dot: theme.text.opacity(0.75), pitch: 7, size: 2.6)
-                .frame(height: 48)
-                .padding(.horizontal, 8)
+        VStack(spacing: 10) {
+            TuningDial(theme: theme).frame(height: 40)
+            ScreenContent(theme: theme, leading: true, clockSize: 44, showTicks: false, radioKeys: true,
+                          baseHeight: 90, showHeader: false)
+                .frame(minHeight: 90, maxHeight: tall ? .infinity : 90)
+            // Taller windows share the extra height between the digits and the speaker.
+            RadioGrille(theme: theme).frame(minHeight: 44, maxHeight: tall ? .infinity : 44)
         }
-        .background(ScreenBackground(theme: theme, radius: 12))
-        .padding(5)
+        .padding(14)
+        .background(RadioShell(theme: theme, radius: 18))
+    }
+}
+
+/// Radio's cream body, lit slightly from above.
+private struct RadioShell: View {
+    let theme: Theme
+    let radius: CGFloat
+
+    var body: some View {
+        let shell = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shell.fill(LinearGradient(colors: [theme.frame.mix(with: .white, by: 0.3), theme.frame], startPoint: .top, endPoint: .bottom))
+            .overlay(shell.strokeBorder(.black.opacity(0.08), lineWidth: 1))
+            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+    }
+}
+
+/// Frequency-style scale from 0 to the session's length, with a red needle at the elapsed time.
+private struct TuningDial: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    let theme: Theme
+
+    var body: some View {
+        let total = max(5, Int((timer.duration / 60).rounded()))
+        let step = total <= 30 ? 5 : total <= 60 ? 10 : 15 // labelled minutes
+        let minor = total <= 30 ? 1 : step / 5             // a tick every minute, or every 2–3 on long sessions
+        let progress = preview ? 0.45 : (timer.isOvertime ? 1 : timer.progress)
+        GeometryReader { g in
+            let inset: CGFloat = 14
+            let w = g.size.width - inset * 2
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(stride(from: 0, through: total, by: minor)), id: \.self) { m in
+                    let x = inset + w * CGFloat(m) / CGFloat(total)
+                    let major = m % step == 0
+                    Rectangle().fill(theme.text.opacity(0.7))
+                        .frame(width: 1, height: major ? 9 : 5)
+                        .position(x: x, y: 28 - (major ? 4.5 : 2.5))
+                    if major {
+                        Text("\(m)").font(.system(size: 8, weight: .semibold, design: .rounded))
+                            .foregroundStyle(theme.text.opacity(0.8))
+                            .position(x: x, y: 11)
+                    }
+                }
+                Rectangle().fill(Radio.needle).frame(width: 2, height: g.size.height - 6)
+                    .position(x: inset + w * progress, y: g.size.height / 2)
+                    .animation(.linear(duration: 0.3), value: progress)
+            }
+        }
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(theme.frame)
-                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(LinearGradient(colors: [theme.screen, theme.screen.mix(with: Color(red: 0.8, green: 0.6, blue: 0.2), by: 0.2)],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.screenStroke, lineWidth: 2))
         )
     }
+}
+
+/// Speaker holes in a slightly sunken, darker panel.
+private struct RadioGrille: View {
+    let theme: Theme
+
+    var body: some View {
+        let panel = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        DotGrid(dot: theme.text.opacity(0.8), pitch: 7, size: 2.8)
+            .padding(.horizontal, 3)
+            .background(
+                panel.fill(theme.frame.mix(with: .black, by: 0.06))
+                    .overlay(panel.strokeBorder(LinearGradient(colors: [.black.opacity(0.18), .white.opacity(0.6)],
+                                                               startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            )
+    }
+}
+
+/// Knurled tuning knob that starts and pauses the timer.
+private struct RadioKnob: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
+    let theme: Theme
+    var size: CGFloat = 56
+
+    var body: some View {
+        Button { timer.toggle() } label: {
+            Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
+                .font(.system(size: size * 0.25, weight: .bold))
+                .foregroundStyle(theme.playIcon)
+        }
+        .buttonStyle(RadioKnobStyle(theme: theme, size: size))
+        .frame(width: size, height: size)
+        .help(timer.isRunning ? "Pause" : "Start")
+    }
+}
+
+private struct RadioKnobStyle: ButtonStyle {
+    let theme: Theme
+    let size: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let teeth = size < 48 ? 24 : 36
+        configuration.label
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                ZStack {
+                    Circle().fill(theme.playFace)
+                    ForEach(0..<teeth, id: \.self) { i in // knurled edge
+                        Capsule().fill(theme.playFace.mix(with: .white, by: 0.3))
+                            .frame(width: 1.5, height: size * 0.09)
+                            .offset(y: -size * 0.45)
+                            .rotationEffect(.degrees(Double(i) * 360 / Double(teeth)))
+                    }
+                    Circle().fill(LinearGradient(colors: [.white, Color(white: 0.74)], startPoint: .top, endPoint: .bottom))
+                        .padding(size * 0.14)
+                }
+                .shadow(color: .black.opacity(pressed ? 0.15 : 0.35), radius: 2, y: pressed ? 0 : 2)
+            )
+            .scaleEffect(pressed ? 0.96 : 1)
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.08), value: pressed)
+            .onChange(of: pressed) { _, isDown in isDown ? Click.play(.play) : Click.release(.play) }
+    }
+}
+
+private enum Radio {
+    static let needle = Color(red: 0.90, green: 0.27, blue: 0.20)
 }
 
 /// Sports stopwatch: very rounded body, grey-green LCD in a dark frame, and three pushers
@@ -301,8 +416,8 @@ private struct ScreenContent: View {
     var leading = false
     var clockSize: CGFloat = 60
     var showTicks = true
-    /// Radio: −/+/▶ sit on the clock's row instead of below the screen.
-    var roundKeys = false
+    /// Radio: −/+ and the tuning knob sit on the clock's row instead of below the screen.
+    var radioKeys = false
     /// The screen's normal content height; when the window gives it more, the clock grows.
     var baseHeight: CGFloat = 160
     /// Amp: cup and date live on the top panel instead of the screen.
@@ -320,7 +435,7 @@ private struct ScreenContent: View {
     /// Grow with the taller of the two limits: available height, or width the digits can use.
     private func scale(for size: CGSize) -> CGFloat {
         let byHeight = size.height / baseHeight
-        let usableWidth = size.width - (roundKeys ? 150 : 0) // leave the round keys breathing room
+        let usableWidth = size.width - (radioKeys ? 150 : 0) // leave the keys and knob breathing room
         let byWidth = usableWidth / (clockSize * 2.5) // "25:00" is ~2.3× the font size wide
         // Grow gently: half the extra space goes to the digits, capped at 1.6× (was up to 3×).
         let room = max(1, min(byHeight, byWidth))
@@ -385,7 +500,7 @@ private struct ScreenContent: View {
             // Keep content high: free space splits ~1/3 above the label, ~2/3 below.
             // Radio has no ticks under the digits, so it centers instead (1:1).
             Spacer(minLength: 0)
-            if !roundKeys { Spacer(minLength: 0) }
+            if !radioKeys { Spacer(minLength: 0) }
         }
         .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 3 : 0)
         .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
@@ -393,16 +508,15 @@ private struct ScreenContent: View {
 
     @ViewBuilder
     private func clockRow<Clock: View>(_ clock: Clock) -> some View {
-        if roundKeys {
+        if radioKeys {
             HStack(alignment: .center, spacing: 8) {
                 clock.layoutPriority(1)
                 Spacer(minLength: 4)
                 HStack(spacing: 6) {
-                    MinusKey(theme: theme, shape: .round)
-                    PlusKey(theme: theme, shape: .round)
-                    PlayKey(theme: theme, shape: .round)
+                    MinusKey(theme: theme, shape: .capsule)
+                    PlusKey(theme: theme, shape: .capsule)
                 }
-                .padding(.top, 14) // buttons sit a little below the digits' center
+                RadioKnob(theme: theme)
             }
         } else {
             clock
@@ -604,7 +718,7 @@ private struct KeyStyle: ButtonStyle {
     private var outline: AnyShape {
         switch shape {
         case .pill: AnyShape(Capsule())
-        case .round: AnyShape(Circle())
+        case .capsule: AnyShape(Capsule())
         case .small: AnyShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         case .rubber: AnyShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
@@ -613,7 +727,7 @@ private struct KeyStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         configuration.label
-            .font(.system(size: shape == .small || shape == .round ? 11 : 15, weight: .bold))
+            .font(.system(size: shape == .small || shape == .capsule ? 11 : 15, weight: .bold))
             .frame(maxWidth: fixedSize?.width ?? .infinity, maxHeight: fixedSize?.height ?? .infinity)
             .frame(width: fixedSize?.width, height: fixedSize?.height)
             .background(
@@ -630,7 +744,7 @@ private struct KeyStyle: ButtonStyle {
 
     private var fixedSize: CGSize? {
         switch shape {
-        case .round: CGSize(width: 30, height: 30)
+        case .capsule: CGSize(width: 30, height: 22)
         case .small: CGSize(width: 32, height: 24)
         default: nil
         }
@@ -713,15 +827,14 @@ struct MiniDevice: View {
                 .background(RoundedRectangle(cornerRadius: pill ? 14 : 9, style: .continuous).fill(theme.frame))
 
             case .radio:
-                // The full Radio's round play button, sitting on the screen beside the digits.
+                // Digits on the cream body with a smaller tuning knob as play.
                 HStack(spacing: 6) {
                     MiniScreen(theme: theme, digits: digits)
-                    PlayKey(theme: theme, shape: .round)
+                    RadioKnob(theme: theme, size: min(44, geo.size.height - 20))
                 }
-                .padding(.trailing, 12)
-                .background(ScreenBackground(theme: theme, radius: 8))
-                .padding(4)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.frame))
+                .padding(.trailing, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RadioShell(theme: theme, radius: 12))
 
             case .stopwatch:
                 HStack(spacing: 10) {
