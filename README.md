@@ -54,4 +54,4 @@ The snapshot has no title bar, so the ••• menu appears to overlap the devi
 | `Sources/Tomat/SettingsView.swift` | Settings (General, Sounds, Themes) |
 | `Sources/Tomat/Snapshot.swift` | The dev render flags |
 | `App/` | Info.plist, entitlements, privacy manifest and app icon for the Xcode build |
-| `design/` | Reference images: tomato concepts, the draft app icon, Midnight references |
+| `design/` | Reference images, and `design/icon/` (Midnight app icon generator, SVGs, menu bar glyph, `Tomat.icns` copied by `bundle.sh`) |

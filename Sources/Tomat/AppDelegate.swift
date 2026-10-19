@@ -425,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             button.title = label + " "
         } else {
             let icon = timer.phase == .focus
-                ? TomatoIcon.image
+                ? MeterIcon.image
                 : NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: "Tomat")!
             button.imagePosition = .imageLeading
             button.image = timer.isActive ? TimeBadge.image(time, after: icon) : icon
