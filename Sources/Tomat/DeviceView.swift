@@ -43,12 +43,16 @@ private struct KeysDevice: View {
     /// Three keys + a grille 1.35× as wide, 2pt gaps.
     private var grilleWidth: CGFloat { max(0, (rowWidth - 3 * 2) / 4.35 * 1.35) }
 
+    /// Overtime draws its own discard/include row; the key row should sit 4pt under it.
+    private var overtime: Bool { timer.isOvertime && !preview }
+
     var body: some View {
         let pill = shape == .pill
-        VStack(spacing: pill ? 10 : 3) {
+        VStack(spacing: overtime ? 4 : (pill ? 10 : 3)) {
             ScreenContent(theme: theme, baseHeight: 181 - 20)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.top, 10)
+                .padding(.bottom, overtime ? 0 : 10)
                 .frame(minHeight: 181, maxHeight: tall ? .infinity : 181)
                 .background(ScreenBackground(theme: theme, radius: pill ? 12 : 8))
 
@@ -76,17 +80,24 @@ private struct KeysDevice: View {
 /// 60s tuning radio (Radio): a dial whose red needle walks across the session, digits with −/+
 /// and a knurled tuning knob (play) on one row, speaker holes in a sunken panel underneath.
 private struct RadioDevice: View {
+    @Environment(PomodoroTimer.self) private var timer
+    @Environment(\.isThemePreview) private var preview
     let theme: Theme
     let tall: Bool
 
+    private var overtime: Bool { timer.isOvertime && !preview }
+
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             TuningDial(theme: theme).frame(height: 40)
             ScreenContent(theme: theme, leading: true, clockSize: 44, showTicks: false, radioKeys: true,
                           baseHeight: 90, showHeader: false)
+                .padding(.top, 10) // the old VStack spacing, kept off the speaker so overtime can use 4pt
                 .frame(minHeight: 90, maxHeight: tall ? .infinity : 90)
             // Taller windows share the extra height between the digits and the speaker.
-            RadioGrille(theme: theme).frame(minHeight: 44, maxHeight: tall ? .infinity : 44)
+            RadioGrille(theme: theme)
+                .padding(.top, overtime ? 4 : 10)
+                .frame(minHeight: 44, maxHeight: tall ? .infinity : 44)
         }
         .padding(14)
         .background(RadioShell(theme: theme, radius: 18))
@@ -227,19 +238,24 @@ private struct StopwatchDevice: View {
     /// How far the pushers stick out above the body.
     private static let pusherHeight: CGFloat = 13
 
+    private var overtime: Bool { timer.isOvertime && !preview }
+
     var body: some View {
         let shell = RoundedRectangle(cornerRadius: 30, style: .continuous)
-        VStack(spacing: 6) {
+        VStack(spacing: 0) {
             Color.clear.frame(height: 14) // room for the printed labels under the pushers
             ScreenContent(theme: theme, clockSize: 50, baseHeight: 150 - 20)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.top, 16) // former 6pt stack spacing + 10pt LCD inset
+                .padding(.bottom, overtime ? 0 : 10)
                 .frame(minHeight: 150, maxHeight: tall ? .infinity : 150)
                 .background(StopwatchScreen(theme: theme, radius: 10))
             Text("TOMAT")
                 .font(.system(size: 9, weight: .bold))
                 .tracking(3)
                 .foregroundStyle(theme.dim)
+                // The LCD frame draws 5pt past the screen's layout bounds, so 9pt leaves 4pt of air under it.
+                .padding(.top, overtime ? 9 : 6)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -442,6 +458,8 @@ private struct ScreenContent: View {
         return min(1 + (room - 1) * 0.5, 1.6)
     }
 
+    private var showOvertime: Bool { timer.isOvertime && !preview }
+
     private func content(scale k: CGFloat) -> some View {
         let clockSize = self.clockSize * k
         return VStack(alignment: leading ? .leading : .center, spacing: 2 * k) {
@@ -457,27 +475,13 @@ private struct ScreenContent: View {
             .frame(maxWidth: .infinity)
             }
 
-            Spacer(minLength: 0)
-
-            if timer.isOvertime && !preview {
-                HStack(spacing: 5) {
-                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue)
-                    Text("overtime")
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(theme.dim)
-
-                // Plain-digit themes switch to dot-matrix in overtime so it's obvious at a glance.
-                clockRow(ClockText(text: formatClock(timer.overtime),
-                                   digits: theme.digits == .sans ? .dots : theme.digits,
-                                   size: clockSize * 0.75, color: theme.text))
-                    .padding(.vertical, 8 * k) // overtime digits are always drawn (dots/LCD): give them room
-
-                HStack(spacing: 6) {
-                    Pill(title: "discard", theme: theme) { timer.finish(includeOvertime: false) }
-                    Pill(title: "include", theme: theme) { timer.finish(includeOvertime: true) }
-                }
+            if showOvertime {
+                // Extra screen height stays above the block. The rows themselves are 4pt apart,
+                // and the device layouts add 4pt under the buttons (keys, speaker, or control panel).
+                Spacer(minLength: 0)
+                overtimeBlock(clockSize: clockSize)
             } else {
+                Spacer(minLength: 0)
                 if preview {
                     Text(theme.name)
                         .font(.system(size: 15, weight: .medium))
@@ -495,31 +499,68 @@ private struct ScreenContent: View {
                     TickMarks(progress: preview ? 0.45 : timer.progress, theme: theme, bright: onGrille)
                         .padding(.top, (theme.digits == .sans ? -2 : 10) * k) // ~13pt below the digits
                 }
+                // Keep content high: free space splits ~1/3 above the label, ~2/3 below.
+                // Radio has no ticks under the digits, so it centers instead (1:1).
+                Spacer(minLength: 0)
+                if !radioKeys { Spacer(minLength: 0) }
             }
-
-            // Keep content high: free space splits ~1/3 above the label, ~2/3 below.
-            // Radio has no ticks under the digits, so it centers instead (1:1).
-            Spacer(minLength: 0)
-            if !radioKeys { Spacer(minLength: 0) }
         }
         .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 3 : 0)
         .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
     }
 
+    /// Speaker + "overtime", the dot-matrix (or LCD) readout, then discard / include. 4pt between each.
+    private func overtimeBlock(clockSize: CGFloat) -> some View {
+        VStack(alignment: leading ? .leading : .center, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue)
+                Text("overtime")
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(theme.dim)
+
+            // Plain-digit themes switch to dot-matrix in overtime so it's obvious at a glance.
+            clockRow(ClockText(text: formatClock(timer.overtime),
+                               digits: theme.digits == .sans ? .dots : theme.digits,
+                               size: clockSize * 0.75, color: theme.text),
+                     floatControls: true)
+
+            HStack(spacing: 6) {
+                Pill(title: "discard", theme: theme) { timer.finish(includeOvertime: false) }
+                Pill(title: "include", theme: theme) { timer.finish(includeOvertime: true) }
+            }
+        }
+    }
+
     @ViewBuilder
-    private func clockRow<Clock: View>(_ clock: Clock) -> some View {
+    private func clockRow<Clock: View>(_ clock: Clock, floatControls: Bool = false) -> some View {
         if radioKeys {
-            HStack(alignment: .center, spacing: 8) {
-                clock.layoutPriority(1)
-                Spacer(minLength: 4)
-                HStack(spacing: 6) {
-                    MinusKey(theme: theme, shape: .capsule)
-                    PlusKey(theme: theme, shape: .capsule)
+            if floatControls {
+                // The knurled knob is 56pt and the overtime readout is ~21pt. Letting the knob
+                // set the row height would leave ~17pt of empty space above and below the digits.
+                // The controls hang off the readout instead, so the 4pt stack gaps land on the digits.
+                clock
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .trailing) { radioControls }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    clock.layoutPriority(1)
+                    Spacer(minLength: 4)
+                    radioControls
                 }
-                RadioKnob(theme: theme)
             }
         } else {
             clock
+        }
+    }
+
+    private var radioControls: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                MinusKey(theme: theme, shape: .capsule)
+                PlusKey(theme: theme, shape: .capsule)
+            }
+            RadioKnob(theme: theme)
         }
     }
 }
@@ -1131,7 +1172,9 @@ private struct AmpDevice: View {
 
             ScreenContent(theme: theme, baseHeight: 181 - 24, showHeader: false, onGrille: true)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                // Overtime's discard/include row sits 4pt above the control panel; other states keep 12.
+                .padding(.bottom, timer.isOvertime && !preview ? 4 : 12)
                 .frame(minHeight: 181, maxHeight: tall ? .infinity : 181)
                 .background(GrilleWindow())
                 .padding(.horizontal, 10)
