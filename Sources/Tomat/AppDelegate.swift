@@ -93,6 +93,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.makeKeyAndOrderFront(nil)
     }
 
+    /// Side tab click: hide the device when it is on screen, otherwise bring it back.
+    func toggleMainFromSideTab() {
+        guard mainWindow.isVisible else {
+            showMain()
+            return
+        }
+        // A deliberate hide must not be undone by the mini-strip restore on the next tick.
+        miniHeldOpen = false
+        miniSuppressed = false
+        mainWindow.orderOut(nil)
+    }
+
     func showSettings() {
         if settingsWindow == nil {
             let controller = NSHostingController(rootView: SettingsView().environment(timer))
@@ -433,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// and turns solid again while the pointer is over it.
     private func applyOpacity(animated: Bool = false) {
         let alpha = mainWindow.level == .floating && !hover.inside ? CGFloat(Pref.double(Pref.floatOpacity)) : 1
+        sideTab?.setOpacity(alpha, animated: animated)
         guard abs(mainWindow.alphaValue - alpha) > 0.001 else { return }
         if animated {
             NSAnimationContext.runAnimationGroup { $0.duration = 0.2; mainWindow.animator().alphaValue = alpha }

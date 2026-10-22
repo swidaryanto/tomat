@@ -108,7 +108,7 @@ enum SideTabPlacement {
     }
 }
 
-/// Always-on-top pill on the right edge of the main screen. Clicking it opens the timer window.
+/// Always-on-top pill on the right edge of the main screen. Clicking it shows or hides the timer window.
 @MainActor
 final class SideTabController {
     private let panel: NSPanel
@@ -140,10 +140,24 @@ final class SideTabController {
         root.onPointerDown = { [weak self] in self?.dragging = true }
         root.onClick = { [weak self] in
             self?.dragging = false
-            AppDelegate.shared?.showMain()
+            AppDelegate.shared?.toggleMainFromSideTab()
         }
         root.onDrag = { [weak self] originY in self?.drag(toOriginY: originY) }
         root.onDragEnd = { [weak self] in self?.endDrag() }
+    }
+
+    /// Same alpha the device window is using. Called whenever that opacity changes.
+    func setOpacity(_ alpha: CGFloat, animated: Bool) {
+        let clamped = min(CGFloat(1), max(CGFloat(0), alpha))
+        guard abs(panel.alphaValue - clamped) > 0.001 else { return }
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                panel.animator().alphaValue = clamped
+            }
+        } else {
+            panel.alphaValue = clamped
+        }
     }
 
     /// Show while a session is active and the setting is on; hide when the timer is idle.
