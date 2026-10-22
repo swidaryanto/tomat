@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var genieHome: NSRect?
     /// Minimum size put aside while the frame is allowed to reach the tab.
     private var genieMinSize: NSSize?
+    private let genieAnimator = GenieAnimator()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
@@ -97,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // MARK: - Windows
 
     func showMain() {
+        if geniePhase != .idle { return }
         // The mini strip never shares the screen with the side tab. Open the task list instead.
         if SideTabVisibility.shown(preferenceOn: Pref.showsSideTab(), sessionActive: timer.isActive) {
             showExpandedList()
@@ -107,21 +109,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// Side tab click: the full task list if it isn't already up, otherwise hide that window.
-    /// A click mid-flight reverses the genie instead of starting a second one.
+    /// Clicks during the genie are ignored so a second effect can't start on top of the first.
     func toggleMainFromSideTab() {
-        switch geniePhase {
-        case .tucking:
+        guard geniePhase == .idle else { return }
+        // A visible full window hides. A mini strip (if one is ever up) still opens the list.
+        let listIsUp = mainWindow.isVisible && (presentingExpandedList || !WindowState.shared.isMini)
+        if SideTabChrome.opensExpandedList(expandedListVisible: listIsUp) {
             showExpandedList()
-        case .revealing:
+        } else {
             dismissExpandedList()
-        case .idle:
-            // A visible full window hides. A mini strip (if one is ever up) still opens the list.
-            let listIsUp = mainWindow.isVisible && (presentingExpandedList || !WindowState.shared.isMini)
-            if SideTabChrome.opensExpandedList(expandedListVisible: listIsUp) {
-                showExpandedList()
-            } else {
-                dismissExpandedList()
-            }
         }
     }
 
@@ -130,8 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         revealFromSideTab()
     }
 
-    /// Hide the window. In side-tab mode it shrinks into the tab; otherwise it just closes.
+    /// Hide the window. In side-tab mode it genies into the tab; otherwise it just closes.
     private func dismissExpandedList() {
+        if geniePhase != .idle { return }
         if Pref.showsSideTab(), timer.isActive, mainWindow.isVisible {
             presentingExpandedList = false
             miniHeldOpen = false
@@ -160,17 +157,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.level = .normal
     }
 
-    /// Shrink the open window into the side tab. Focus layout's saved frame is the mini strip, so it is never applied.
+    /// Funnel the open window into the side tab. Focus layout's frame is the mini strip, so it is never applied.
     private func tuckIntoSideTab() {
-        guard geniePhase != .tucking, mainWindow.isVisible else { return }
+        guard geniePhase == .idle, mainWindow.isVisible else { return }
         genieToken += 1
         let token = genieToken
-        if geniePhase == .idle || genieHome == nil {
-            genieHome = mainWindow.frame
-        }
-        let home = genieHome ?? mainWindow.frame
+        let home = mainWindow.frame
+        genieHome = home
         geniePhase = .tucking
-        // Stay on the task list while the frame shrinks. Focus layout's frame is the mini strip.
+        // Stay on the task list. Focus layout's saved frame is the mini strip.
         let tasks: WindowLayout? = .tasks
         if WindowLayout.forced != tasks { WindowLayout.forced = .tasks }
         mainWindow.level = .normal
@@ -178,20 +173,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         miniHeldOpen = false
         updateMiniState()
         sideTab?.sync(sessionActive: timer.isActive)
-        let move = SideTabGenie.animatesFrame(
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        if move {
-            relaxMinimumSize()
-            suspendFrameAutosave()
+        suspendFrameAutosave()
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        genieAnimator.hide(window: mainWindow, into: sideTabFrame(), reduceMotion: reduceMotion) {
+            guard let app = AppDelegate.shared, app.genieToken == token else { return }
+            app.finishTuck(restoring: home)
         }
-        runGenie(to: sideTabFrame(), alpha: CGFloat(0), move: move, token: token, tuckHome: home)
     }
 
-    /// Grow the task list out of the side tab. A click mid-tuck reverses from the current frame.
+    /// Grow the task list out of the side tab.
     private func revealFromSideTab() {
-        if geniePhase == .revealing { return }
-        // Menu bar focusing a window that's already up: leave it there. Replaying the genie would hide it.
-        if geniePhase == .idle, mainWindow.isVisible {
+        guard geniePhase == .idle else { return }
+        // Menu bar focusing a window that's already up: leave it there.
+        if mainWindow.isVisible {
             holdListOpen()
             mainWindow.alphaValue = CGFloat(1)
             NSApp.activate(ignoringOtherApps: true)
@@ -199,68 +193,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             updateMiniState()
             return
         }
-        let interrupting = geniePhase == .tucking && mainWindow.isVisible
-        let savedHome = genieHome
         genieToken += 1
         let token = genieToken
         holdListOpen()
         geniePhase = .revealing
         updateMiniState()
         sideTab?.sync(sessionActive: timer.isActive)
-        let move = SideTabGenie.animatesFrame(
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        let home: NSRect
-        if interrupting, let savedHome {
-            home = savedHome
-            if move {
-                relaxMinimumSize()
-                suspendFrameAutosave()
-            } else {
-                withoutAnimation { self.mainWindow.setFrame(home, display: true) }
-            }
-        } else {
-            // orderFront restores the autosaved frame and drops a setFrame done while ordered out.
-            // Come in transparent with autosave off, lock the list frame, then start from the tab.
-            withoutAnimation {
-                self.mainWindow.alphaValue = CGFloat(0)
-                self.suspendFrameAutosave()
-                NSApp.activate(ignoringOtherApps: true)
-                self.mainWindow.makeKeyAndOrderFront(nil)
-                self.mainWindow.alphaValue = CGFloat(0)
-                self.applyLayout(animate: false)
-            }
-            home = mainWindow.frame
-            if move {
-                relaxMinimumSize()
-                withoutAnimation { self.mainWindow.setFrame(self.sideTabFrame(), display: false) }
-            }
+        // orderFront restores the autosaved frame. Come in transparent with autosave off and lock the list size.
+        withoutAnimation {
+            self.mainWindow.alphaValue = CGFloat(0)
+            self.suspendFrameAutosave()
+            NSApp.activate(ignoringOtherApps: true)
+            self.mainWindow.makeKeyAndOrderFront(nil)
+            self.mainWindow.alphaValue = CGFloat(0)
+            self.applyLayout(animate: false)
+            self.mainWindow.contentView?.layoutSubtreeIfNeeded()
         }
-        genieHome = home
-        runGenie(to: home, alpha: CGFloat(1), move: move, token: token, tuckHome: nil)
-    }
-
-    private func runGenie(to frame: NSRect, alpha: CGFloat, move: Bool, token: Int, tuckHome: NSRect?) {
-        let duration = SideTabGenie.duration
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = duration
-            context.timingFunction = CAMediaTimingFunction(name: CAMediaTimingFunctionName.easeInEaseOut)
-            context.allowsImplicitAnimation = true
-            if move {
-                self.mainWindow.animator().setFrame(frame, display: true)
-            }
-            self.mainWindow.animator().alphaValue = alpha
-        }, completionHandler: {
-            let tucked = tuckHome
-            let expected = token
-            Task { @MainActor in
-                guard let app = AppDelegate.shared, app.genieToken == expected else { return }
-                if let tucked {
-                    app.finishTuck(restoring: tucked)
-                } else {
-                    app.finishReveal()
-                }
-            }
-        })
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        genieAnimator.show(window: mainWindow, from: sideTabFrame(), reduceMotion: reduceMotion) {
+            guard let app = AppDelegate.shared, app.genieToken == token else { return }
+            app.finishReveal()
+        }
     }
 
     /// Still ordered in, alpha 0, so putting the real frame back isn't visible.
@@ -290,7 +243,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func finishReveal() {
         guard geniePhase == .revealing else { return }
-        geniePhase = .idle
         genieHome = nil
         genieMinSize = nil
         withoutAnimation {
@@ -299,20 +251,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         restoreFrameAutosave()
         mainWindow.level = .normal
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+        geniePhase = .idle
     }
 
     private func sideTabFrame() -> NSRect {
         if let tab = sideTab { return tab.anchoredFrame() }
         let screen = (mainWindow.screen ?? NSScreen.main)?.visibleFrame ?? mainWindow.frame
         return SideTabPlacement.frame(on: screen, fraction: SideTabPlacement.storedFraction())
-    }
-
-    private func relaxMinimumSize() {
-        if genieMinSize == nil { genieMinSize = minimumSize }
-        let tiny = NSSize(width: 1, height: 1)
-        minimumSize = tiny
-        mainWindow.minSize = tiny
-        mainWindow.contentMinSize = tiny
     }
 
     private func restoreMinimumSize() {
@@ -532,6 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
         // Drop the in-flight completion so it can't orderOut again or save the tab-sized frame.
+        genieAnimator.cancel()
         genieToken += 1
         let token = genieToken
         let home = genieHome
