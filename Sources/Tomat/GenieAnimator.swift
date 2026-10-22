@@ -369,10 +369,6 @@ final class GenieAnimator {
         if let image = render(view, scale: scale) {
             return Shot(image: image, scale: scale)
         }
-        if window.isVisible, window.alphaValue > 0.5, let image = screenImage(window) {
-            let fitted = window.frame.width > 1 ? CGFloat(image.width) / window.frame.width : scale
-            return Shot(image: image, scale: max(fitted, CGFloat(1)))
-        }
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: rep)
         guard let image = rep.cgImage else { return nil }
@@ -402,17 +398,6 @@ final class GenieAnimator {
         context.scaleBy(x: CGFloat(1), y: CGFloat(-1))
         layer.render(in: context)
         return context.makeImage()
-    }
-
-    private static func screenImage(_ window: NSWindow) -> CGImage? {
-        let number = window.windowNumber
-        guard number > 0 else { return nil }
-        return CGWindowListCreateImage(
-            CGRect.null,
-            .optionIncludingWindow,
-            CGWindowID(UInt32(number)),
-            [.boundsIgnoreFraming, .bestResolution]
-        )
     }
 
     /// CALayer treats a CGImage's first scanline as the bottom. Flip so the window is upright.
