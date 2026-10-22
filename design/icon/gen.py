@@ -69,6 +69,11 @@ def at_least(design, min_px, out_px):
 
 
 DEFS = """
+<radialGradient id="softglow">
+  <stop offset="0.45" stop-color="#DB241F" stop-opacity="0.55"/>
+  <stop offset="0.7" stop-color="#DB241F" stop-opacity="0.18"/>
+  <stop offset="1" stop-color="#DB241F" stop-opacity="0"/>
+</radialGradient>
 <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
   <stop offset="0" stop-color="#1C1C1C"/>
   <stop offset="0.42" stop-color="#131313"/>
@@ -154,8 +159,12 @@ def ticks(cx, cy, radius, count, span_deg, major_every, long, short, thick, thin
 
 def pilot(x, y, size):
     cx, cy = x + size / 2, y + size / 2
+    # Cairo drops feGaussianBlur, so the old #gblur circle shipped as a hard disc.
+    # A radial gradient fades without a filter. r=120 on the 113pt master jewel;
+    # the small icon and the boosted 16px jewel use the same ratio.
+    glow = size * 120 / 113
     return f"""
-    <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{size * 0.95:.1f}" fill="#DB241F" opacity="0.50" filter="url(#gblur)"/>
+    <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{glow:.1f}" fill="url(#softglow)"/>
     <rect x="{x:.1f}" y="{y:.1f}" width="{size:.1f}" height="{size:.1f}" rx="{size * 0.24:.1f}"
           fill="url(#jewel)" stroke="#6E100E" stroke-width="3"/>
     <ellipse cx="{x + size * 0.36:.1f}" cy="{y + size * 0.28:.1f}" rx="{size * 0.15:.1f}" ry="{size * 0.06:.1f}"
@@ -297,7 +306,39 @@ def is_red(px):
     return a > 200 and r > 160 and g < 120 and r > b + 30 and r > g + 40
 
 
+def glow_fades(path):
+    """The 1024 master should fade the pilot light out, not end in a hard red disc."""
+    im = Image.open(path).convert("RGBA")
+    if im.size != (1024, 1024):
+        sys.exit(f"{path.name} is {im.size}, expected 1024")
+    # Full-icon jewel center and glow radius, after the icon margin transform.
+    cx = OX + 161.5 * SCALE
+    cy = OY + 178.5 * SCALE
+    glow_r = 120 * SCALE
+    y = int(round(cy))
+    # Sample to the right of the jewel, across black tolex, out past the glow.
+    samples = []
+    for dist in range(52, int(glow_r) + 24):
+        x = int(round(cx + dist))
+        r, g, b, a = im.getpixel((x, y))
+        samples.append((dist, r, g, b, a))
+    reds = [r for _, r, _, _, _ in samples]
+    # A hard disc drops ~100 red in one pixel. The gradient should stay gentle.
+    cliffs = [abs(reds[i] - reds[i - 1]) for i in range(1, len(reds))]
+    if max(cliffs) > 18:
+        sys.exit(f"pilot glow has a hard edge (max step {max(cliffs)} at {path.name})")
+    inner = reds[0]
+    edge = next(r for d, r, _, _, _ in samples if d >= int(glow_r) - 1)
+    beyond = reds[-1]
+    if not (inner > edge + 25 and abs(edge - beyond) < 12):
+        sys.exit(
+            f"pilot glow did not fade out (inner {inner}, edge {edge}, beyond {beyond})"
+        )
+    print(f"glow fade {path.name}: red {inner} → {edge} → {beyond}, max step {max(cliffs)}")
+
+
 def validate(png_bytes):
+    glow_fades(APPICON / "icon_512x512@2x.png")
     icon16 = Image.open(APPICON / "icon_16x16.png")
     reds = [(x, y) for y in range(16) for x in range(16) if is_red(icon16.getpixel((x, y)))]
     jewel = [p for p in reds if p[1] < 6]
