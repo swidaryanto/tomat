@@ -95,7 +95,7 @@ final class SideTabController {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
 
-        let host = NSHostingView(rootView: SideTabView().environment(PomodoroTimer.shared))
+        let host = NSHostingView(rootView: AnyView(SideTabView().environment(PomodoroTimer.shared)))
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         root = SideTabRootView(frame: size, host: host)
@@ -157,12 +157,12 @@ final class SideTabRootView: NSView {
     var onDrag: @MainActor (CGFloat) -> Void = { _ in }
     var onDragEnd: @MainActor () -> Void = {}
 
-    private let host: NSHostingView<SideTabView>
+    private let host: NSHostingView<AnyView>
     private var dragOriginY: CGFloat = 0
     private var dragMouseY: CGFloat = 0
     private var dragged = false
 
-    init(frame: NSRect, host: NSHostingView<SideTabView>) {
+    init(frame: NSRect, host: NSHostingView<AnyView>) {
         self.host = host
         super.init(frame: frame)
         wantsLayer = true
