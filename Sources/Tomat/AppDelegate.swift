@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var mainWindow: NSWindow!
     private var mainContent: NSHostingController<AnyView>!
     private var settingsWindow: NSWindow?
+    private var sideTab: SideTabController?
     private var appliedLook: (layout: WindowLayout, theme: String)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -26,11 +27,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSApp.mainMenu = makeMainMenu()
         setUpStatusItem()
         mainWindow = makeMainWindow()
+        sideTab = SideTabController()
         watchTitleBarDoubleClicks()
         watchHover()
         observeTimer()
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppDelegate.shared?.refreshChrome() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppDelegate.shared?.sideTab?.relayout() }
         }
 
         HotKeyCenter.shared.onPress = {
@@ -390,6 +395,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.level = (float == "always" || (float == "running" && timer.isRunning)) ? .floating : .normal
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
         applyOpacity()
+        // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
+        sideTab?.sync(sessionActive: timer.isActive)
     }
 
     /// While floating over other windows the timer fades to the chosen opacity,

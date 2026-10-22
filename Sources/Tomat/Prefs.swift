@@ -28,6 +28,8 @@ enum Pref {
     static let overtimeChime = "overtimeChime"   // "off" | "gentle" | "minute"
     static let hotkey = "hotkey"
     static let menuBarTask = "menuBarShowsTask"
+    static let showSideTab = "showSideTab"      // edge tab while a session is running or paused
+    static let sideTabFraction = "sideTabFraction" // 0 top … 1 bottom along the screen edge
     static let floatOnTop = "floatOnTop"         // "never" | "running" | "always"
     static let miniStyle = "miniStyle"           // "device" | "minimal": the mini strip's look
     static let floatOpacity = "floatOpacity"     // 0.2–1: the window's opacity while it floats, until hovered
@@ -48,6 +50,7 @@ enum Pref {
             overtime: true, overtimeChime: "gentle",
             hotkey: HotkeyPreset.ctrlOptSpace.rawValue,
             menuBarTask: true,
+            showSideTab: true,
             autoCompleteTasks: true,
             floatOnTop: "running",
             floatOpacity: 0.6,
