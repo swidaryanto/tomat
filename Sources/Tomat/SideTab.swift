@@ -75,6 +75,19 @@ enum SideTabChrome {
     static func hideMiniTimer(sideTabVisible: Bool, windowIsMini: Bool, userHeldOpen: Bool) -> Bool {
         sideTabVisible && windowIsMini && !userHeldOpen
     }
+
+    /// A click opens the task list. Only a list that is already on screen is dismissed.
+    /// A mini strip — visible, or still reporting visible while suppressed — is not that list.
+    static func opensExpandedList(expandedListVisible: Bool) -> Bool {
+        !expandedListVisible
+    }
+
+    /// Timer ticks must keep the opened list. Visibility is not an input: the window is often
+    /// not on screen yet when the click sets the layout, and treating that as a dismiss
+    /// folded it straight back into the mini strip.
+    static func keepsExpandedList(presentingExpandedList: Bool) -> Bool {
+        presentingExpandedList
+    }
 }
 
 /// Docked to the right edge of a screen. `fraction` is 0 at the top of the travel and 1 at the bottom.
