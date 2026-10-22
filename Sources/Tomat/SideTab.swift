@@ -21,8 +21,25 @@ enum SideTabKind: Equatable {
         }
     }
 
-    /// Paused is the same pill, held still and dimmer.
+    /// Paused is the same dot, held still and dimmer.
     var dimmed: Bool { !pulses }
+
+    /// Seconds per pulse. Overtime is quicker; a paused session does not pulse.
+    var pulseSeconds: Double {
+        switch self {
+        case .overtimeRunning: 0.5
+        case .focusRunning, .breakRunning: 1.15
+        default: 0
+        }
+    }
+
+    /// Breaks use the calm cream dot instead of the focus red.
+    var calmDot: Bool {
+        switch self {
+        case .breakRunning, .breakPaused: true
+        default: false
+        }
+    }
 
     static func resolve(phase: Phase, running: Bool, overtime: Bool) -> SideTabKind {
         if overtime { return running ? .overtimeRunning : .overtimePaused }
@@ -33,10 +50,30 @@ enum SideTabKind: Equatable {
     }
 }
 
+/// Minutes over seconds, matching the main clock's round-up. Overtime shows the extra time the same way.
+enum SideTabClock {
+    struct Readout: Equatable {
+        var minutes: String
+        var seconds: String
+    }
+
+    static func readout(remaining: TimeInterval, overtime: TimeInterval, isOvertime: Bool) -> Readout {
+        let total = max(0, Int((isOvertime ? overtime : remaining).rounded(.up)))
+        return Readout(minutes: String(format: "%02d", total / 60), seconds: String(format: "%02d", total % 60))
+    }
+}
+
+/// The floating mini strip hides while the edge tab is up, unless the user just opened that window.
+enum SideTabChrome {
+    static func hideMiniTimer(sideTabVisible: Bool, windowIsMini: Bool, userHeldOpen: Bool) -> Bool {
+        sideTabVisible && windowIsMini && !userHeldOpen
+    }
+}
+
 /// Docked to the right edge of a screen. `fraction` is 0 at the top of the travel and 1 at the bottom.
 enum SideTabPlacement {
-    static let width: CGFloat = 22
-    static let height: CGFloat = 70
+    static let width: CGFloat = 34
+    static let height: CGFloat = 78
 
     /// Missing or non-finite values sit in the middle. Anything else is clamped into 0...1.
     static func fraction(stored: Double?) -> Double {
@@ -88,7 +125,7 @@ final class SideTabController {
         panel.becomesKeyOnlyIfNeeded = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false
+        panel.hasShadow = true
         panel.isMovable = false
         panel.isReleasedWhenClosed = false
         panel.isExcludedFromWindowsMenu = true
@@ -206,76 +243,77 @@ final class SideTabRootView: NSView {
     }
 }
 
-/// Light or dark panel, round on the left, flush on the right. The pill follows the session.
+/// Midnight edge tab: cream digits, a glowing dot, round on the left only. Colours stay fixed.
 struct SideTabView: View {
     @Environment(PomodoroTimer.self) private var timer
-    @Environment(\.colorScheme) private var scheme
     @State private var pulse = false
 
     private var kind: SideTabKind {
         SideTabKind.resolve(phase: timer.phase, running: timer.isRunning, overtime: timer.isOvertime)
     }
 
+    private var readout: SideTabClock.Readout {
+        SideTabClock.readout(remaining: timer.remaining, overtime: timer.overtime, isOvertime: timer.isOvertime)
+    }
+
     var body: some View {
         let shape = UnevenRoundedRectangle(
-            topLeadingRadius: SideTabPlacement.width / 2,
-            bottomLeadingRadius: SideTabPlacement.width / 2,
+            topLeadingRadius: SideTabMidnight.cornerRadius,
+            bottomLeadingRadius: SideTabMidnight.cornerRadius,
             bottomTrailingRadius: 0,
             topTrailingRadius: 0,
             style: .continuous
         )
-        ZStack {
-            shape.fill(Color(nsColor: scheme == .dark ? .windowBackgroundColor : .controlBackgroundColor))
-            progress
-            pill
+        VStack(spacing: 0) {
+            Text(readout.minutes)
+            Text(readout.seconds)
+                .padding(.top, 1)
+            dot
+                .padding(.top, 8)
         }
-        .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.28 : 0.12), lineWidth: 1))
+        .font(.system(size: 13, weight: .bold).monospacedDigit())
+        .foregroundStyle(SideTabMidnight.digits)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(shape.fill(SideTabMidnight.body))
+        .overlay(shape.strokeBorder(SideTabMidnight.border, lineWidth: 1))
         .onAppear { pulse = kind.pulses }
-        .onChange(of: kind.pulses) { _, pulses in pulse = pulses }
+        .onChange(of: kind) { _, new in pulse = new.pulses }
     }
 
-    private var pill: some View {
-        Capsule()
-            .fill(color)
-            .frame(width: 8, height: 28)
-            .opacity(kind.dimmed ? 0.4 : (kind.pulses && pulse ? 1 : 0.72))
-            .scaleEffect(kind.pulses && pulse ? 1 : 0.9)
-            .animation(kind.pulses ? .easeInOut(duration: 1.15).repeatForever(autoreverses: true) : .easeOut(duration: 0.2),
-                       value: pulse)
-    }
-
-    /// Thin column of time still left, sitting on the rounded edge. Overtime fills it in the overtime colour.
-    private var progress: some View {
-        GeometryReader { geo in
-            let inset: CGFloat = 8
-            let track = max(0, geo.size.height - inset * 2)
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                Capsule()
-                    .fill(color.opacity(kind.dimmed ? 0.28 : 0.55))
-                    .frame(width: 3, height: max(3, track * remainingFraction))
-            }
-            .padding(.leading, 4)
-            .padding(.vertical, inset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    /// 7pt dot with a soft halo. Pulses while the session runs; overtime is brighter and faster.
+    private var dot: some View {
+        ZStack {
+            Circle()
+                .fill(dotColor.opacity(kind.dimmed ? 0.25 : 0.55))
+                .frame(width: 16, height: 16)
+                .blur(radius: kind == .overtimeRunning ? 5 : 3)
+                .scaleEffect(kind.pulses && pulse ? 1.4 : 1)
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .scaleEffect(kind.pulses && pulse ? 1.12 : 1)
         }
-        .allowsHitTesting(false)
+        .opacity(kind.dimmed ? 0.45 : 1)
+        .animation(
+            kind.pulses ? .easeInOut(duration: kind.pulseSeconds).repeatForever(autoreverses: true) : .easeOut(duration: 0.2),
+            value: pulse
+        )
     }
 
-    private var remainingFraction: CGFloat {
-        guard timer.duration > 0 else { return 0 }
-        if timer.isOvertime { return 1 }
-        return CGFloat(min(1, max(0, timer.remaining / timer.duration)))
+    private var dotColor: Color {
+        if kind.calmDot { return SideTabMidnight.digits.opacity(0.6) }
+        if case .overtimeRunning = kind { return SideTabMidnight.overtimeDot }
+        if case .overtimePaused = kind { return SideTabMidnight.overtimeDot }
+        return SideTabMidnight.dot
     }
+}
 
-    private var color: Color {
-        switch kind {
-        case .focusRunning, .focusPaused:
-            Color(red: 0.95, green: 0.55, blue: 0.22) // orange accent
-        case .breakRunning, .breakPaused:
-            Color(red: 0.29, green: 0.56, blue: 0.89)
-        case .overtimeRunning, .overtimePaused:
-            Color(red: 0.86, green: 0.27, blue: 0.24)
-        }
-    }
+/// Fixed Midnight colours from the mockup. Not the device theme.
+private enum SideTabMidnight {
+    static let body = Color(red: 24.0 / 255, green: 24.0 / 255, blue: 24.0 / 255)       // #181818
+    static let border = Color(red: 60.0 / 255, green: 60.0 / 255, blue: 60.0 / 255)     // #3C3C3C
+    static let digits = Color(red: 245.0 / 255, green: 228.0 / 255, blue: 186.0 / 255)  // #F5E4BA
+    static let dot = Color(red: 219.0 / 255, green: 36.0 / 255, blue: 31.0 / 255)       // #DB241F
+    static let overtimeDot = Color(red: 1, green: 0.32, blue: 0.26)
+    static let cornerRadius: CGFloat = 16
 }

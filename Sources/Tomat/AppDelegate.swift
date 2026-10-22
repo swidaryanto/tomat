@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var mainContent: NSHostingController<AnyView>!
     private var settingsWindow: NSWindow?
     private var sideTab: SideTabController?
+    /// The mini strip was hidden because the side tab took its place.
+    private var miniSuppressed = false
+    /// The user opened the window from the side tab, so the next tick must not hide it again.
+    private var miniHeldOpen = false
     private var appliedLook: (layout: WindowLayout, theme: String)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -82,6 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // MARK: - Windows
 
     func showMain() {
+        if SideTabVisibility.shown(preferenceOn: Pref.bool(Pref.showSideTab), sessionActive: timer.isActive) {
+            miniHeldOpen = true
+        }
         NSApp.activate(ignoringOtherApps: true)
         mainWindow.makeKeyAndOrderFront(nil)
     }
@@ -396,7 +403,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
         applyOpacity()
         // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
+        let tabVisible = SideTabVisibility.shown(preferenceOn: Pref.bool(Pref.showSideTab), sessionActive: timer.isActive)
         sideTab?.sync(sessionActive: timer.isActive)
+        syncMiniTimer(sideTabVisible: tabVisible)
+    }
+
+    /// The floating mini strip and the side tab never share the screen. Closing the tab, or ending
+    /// the session, puts the strip back the way it was.
+    private func syncMiniTimer(sideTabVisible: Bool) {
+        if !sideTabVisible { miniHeldOpen = false }
+        let hide = SideTabChrome.hideMiniTimer(
+            sideTabVisible: sideTabVisible,
+            windowIsMini: WindowState.shared.isMini,
+            userHeldOpen: miniHeldOpen
+        )
+        if hide {
+            guard mainWindow.isVisible else { return }
+            miniSuppressed = true
+            mainWindow.orderOut(nil)
+            return
+        }
+        guard miniSuppressed else { return }
+        miniSuppressed = false
+        guard !mainWindow.isVisible else { return }
+        mainWindow.orderFrontRegardless()
     }
 
     /// While floating over other windows the timer fades to the chosen opacity,

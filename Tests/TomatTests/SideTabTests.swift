@@ -43,6 +43,54 @@ final class SideTabKindTests: XCTestCase {
         XCTAssertTrue(SideTabKind.overtimeRunning.pulses)
         XCTAssertTrue(SideTabKind.overtimePaused.dimmed)
     }
+
+    func testOvertimePulsesFasterAndBreaksStayCalm() {
+        let focus = SideTabKind.resolve(phase: .focus, running: true, overtime: false)
+        let overtime = SideTabKind.resolve(phase: .focus, running: true, overtime: true)
+        XCTAssertLessThan(overtime.pulseSeconds, focus.pulseSeconds)
+        XCTAssertEqual(focus.pulseSeconds, 1.15)
+        XCTAssertEqual(SideTabKind.focusPaused.pulseSeconds, 0)
+        XCTAssertTrue(SideTabKind.breakRunning.calmDot)
+        XCTAssertTrue(SideTabKind.breakPaused.calmDot)
+        XCTAssertFalse(focus.calmDot)
+        XCTAssertFalse(overtime.calmDot)
+    }
+}
+
+final class SideTabClockTests: XCTestCase {
+    func testStacksRemainingMinutesOverSeconds() {
+        let readout = SideTabClock.readout(remaining: 23 * 60 + 11, overtime: 0, isOvertime: false)
+        XCTAssertEqual(readout.minutes, "23")
+        XCTAssertEqual(readout.seconds, "11")
+    }
+
+    func testOvertimeUsesTheExtraTime() {
+        let readout = SideTabClock.readout(remaining: 0, overtime: 65, isOvertime: true)
+        XCTAssertEqual(readout.minutes, "01")
+        XCTAssertEqual(readout.seconds, "05")
+    }
+
+    func testRoundsUpLikeTheMainClock() {
+        let readout = SideTabClock.readout(remaining: 23 * 60 + 10.2, overtime: 0, isOvertime: false)
+        XCTAssertEqual(readout.minutes, "23")
+        XCTAssertEqual(readout.seconds, "11")
+    }
+}
+
+/// The compact floating strip yields to the edge tab, and comes back when the tab is gone.
+final class SideTabChromeTests: XCTestCase {
+    func testMiniTimerHidesWhileTheSideTabIsUp() {
+        XCTAssertTrue(SideTabChrome.hideMiniTimer(sideTabVisible: true, windowIsMini: true, userHeldOpen: false))
+    }
+
+    func testFullWindowAndAnOpenedWindowStay() {
+        XCTAssertFalse(SideTabChrome.hideMiniTimer(sideTabVisible: true, windowIsMini: false, userHeldOpen: false))
+        XCTAssertFalse(SideTabChrome.hideMiniTimer(sideTabVisible: true, windowIsMini: true, userHeldOpen: true))
+    }
+
+    func testMiniTimerReturnsWhenTheSideTabIsGone() {
+        XCTAssertFalse(SideTabChrome.hideMiniTimer(sideTabVisible: false, windowIsMini: true, userHeldOpen: false))
+    }
 }
 
 /// Docking math: flush to the right edge, centered by default, and the saved fraction survives a new screen.
