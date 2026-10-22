@@ -20,6 +20,7 @@ APP="build/Tomat.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Tomat "$APP/Contents/MacOS/Tomat"
+cp design/icon/Tomat.icns "$APP/Contents/Resources/Tomat.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -29,6 +30,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>id.septian.tomat</string>
     <key>CFBundleName</key><string>Tomat</string>
     <key>CFBundleDisplayName</key><string>Tomat</string>
+    <key>CFBundleIconFile</key><string>Tomat</string>
     <key>CFBundleExecutable</key><string>Tomat</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>

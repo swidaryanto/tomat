@@ -1,53 +1,40 @@
 import AppKit
 
-/// Menu bar icon for focus: a round tomato with a small stem and two leaves, and a timer wedge
-/// inside like the app icon. Template image (18×18pt), so the menu bar tints it for light and dark.
-enum TomatoIcon {
+/// Menu bar mark for a focus session: the app icon reduced to four shapes (pilot light,
+/// meter arch, needle, pivot). Template image, 18×18pt, so the menu bar tints it for light
+/// and dark. Coordinates match `design/icon/menubarTemplate.svg` with y flipped (AppKit is y-up).
+/// Drawn here, rather than loaded from a PDF, because neither build copies loose image resources:
+/// SwiftPM has none, and `bundle.sh` only adds the `.icns`.
+enum MeterIcon {
     static let image: NSImage = {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             NSColor.black.set()
-            // Ring centered in the image so it lines up with the system circle icons beside it.
-            let center = NSPoint(x: 9, y: 9), radius: CGFloat = 6.4
 
-            // Ring with a gap at the top where the stem sits; same weight as SF Symbols at this size.
-            let ring = NSBezierPath()
-            ring.appendArc(withCenter: center, radius: radius, startAngle: 118, endAngle: 62, clockwise: false)
-            ring.lineWidth = 1.25
-            ring.lineCapStyle = .round
-            ring.stroke()
+            // Pilot jewel, top-left, same corner as the app icon.
+            NSBezierPath(ovalIn: NSRect(x: 1.5, y: 13.5, width: 3, height: 3)).fill()
 
-            let top = NSPoint(x: 9, y: center.y + radius)
-            NSBezierPath(roundedRect: NSRect(x: 8.4, y: top.y - 0.2, width: 1.2, height: 2.4), xRadius: 0.6, yRadius: 0.6).fill()
-            for angle: CGFloat in [160, 20] {
-                leaf(from: top, angle: angle, length: 3.4, width: 1.0).fill()
-            }
+            // Arch: semicircle opening downward, diameter on y = 5. 2pt stroke lands on whole pixels.
+            let arch = NSBezierPath()
+            arch.appendArc(withCenter: NSPoint(x: 9, y: 5), radius: 6, startAngle: 180, endAngle: 0, clockwise: true)
+            arch.lineWidth = 2
+            arch.lineCapStyle = .round
+            arch.stroke()
 
-            // Dial wedge: a slice of time, from 12 o'clock clockwise.
-            let wedge = NSBezierPath()
-            wedge.move(to: center)
-            wedge.appendArc(withCenter: center, radius: 3.4, startAngle: 90, endAngle: -15, clockwise: true)
-            wedge.close()
-            wedge.fill()
+            // Needle, about 27° left of vertical, stopping short of the arch so the two stay separate.
+            let needle = NSBezierPath()
+            needle.move(to: NSPoint(x: 9, y: 5))
+            needle.line(to: NSPoint(x: 7, y: 9))
+            needle.lineWidth = 2
+            needle.lineCapStyle = .round
+            needle.stroke()
+
+            NSBezierPath(ovalIn: NSRect(x: 7, y: 3, width: 4, height: 4)).fill()
             return true
         }
         image.isTemplate = true
         image.accessibilityDescription = "Tomat"
         return image
     }()
-
-    /// A pointed leaf from `origin`, pointing along `angle` (degrees).
-    private static func leaf(from origin: NSPoint, angle: CGFloat, length: CGFloat, width: CGFloat) -> NSBezierPath {
-        let path = NSBezierPath()
-        path.move(to: .zero)
-        path.curve(to: NSPoint(x: length, y: 0), controlPoint1: NSPoint(x: length * 0.3, y: width),
-                   controlPoint2: NSPoint(x: length * 0.75, y: width * 0.8))
-        path.curve(to: .zero, controlPoint1: NSPoint(x: length * 0.75, y: -width * 0.8),
-                   controlPoint2: NSPoint(x: length * 0.3, y: -width))
-        var transform = AffineTransform(translationByX: origin.x, byY: origin.y)
-        transform.rotate(byDegrees: angle)
-        path.transform(using: transform)
-        return path
-    }
 }
 
 /// The time in the menu bar as a filled rounded box with the digits cut out, like the battery
@@ -55,7 +42,7 @@ enum TomatoIcon {
 enum TimeBadge {
     private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
 
-    /// `icon` (e.g. the tomato) is drawn first, with a small gap before the box.
+    /// `icon` (the meter, or the break cup) is drawn first, with a small gap before the box.
     static func image(_ time: String, after icon: NSImage? = nil) -> NSImage {
         let text = NSAttributedString(string: time, attributes: [.font: font, .foregroundColor: NSColor.black])
         let textSize = text.size()
