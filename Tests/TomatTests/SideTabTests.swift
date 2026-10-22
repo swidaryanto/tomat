@@ -77,6 +77,16 @@ final class SideTabClockTests: XCTestCase {
     }
 }
 
+/// Hover matches the device window: faded only while floating and the pointer is outside.
+final class SideTabOpacityTests: XCTestCase {
+    func testSolidOnHoverAndWhenNotFloating() {
+        let faded = SideTabOpacity.alpha(floating: true, pointerInside: false, floatOpacity: 0.6)
+        XCTAssertEqual(faded, CGFloat(0.6))
+        XCTAssertEqual(SideTabOpacity.alpha(floating: true, pointerInside: true, floatOpacity: 0.6), CGFloat(1))
+        XCTAssertEqual(SideTabOpacity.alpha(floating: false, pointerInside: false, floatOpacity: 0.6), CGFloat(1))
+    }
+}
+
 /// The compact floating strip yields to the edge tab, and comes back when the tab is gone.
 final class SideTabChromeTests: XCTestCase {
     func testMiniTimerHidesWhileTheSideTabIsUp() {

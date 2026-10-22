@@ -63,6 +63,13 @@ enum SideTabClock {
     }
 }
 
+/// Same fade as the device window: solid while the pointer is over it, otherwise the float opacity.
+enum SideTabOpacity {
+    static func alpha(floating: Bool, pointerInside: Bool, floatOpacity: CGFloat) -> CGFloat {
+        floating && !pointerInside ? floatOpacity : CGFloat(1)
+    }
+}
+
 /// The floating mini strip hides while the edge tab is up, unless the user just opened that window.
 enum SideTabChrome {
     static func hideMiniTimer(sideTabVisible: Bool, windowIsMini: Bool, userHeldOpen: Bool) -> Bool {
@@ -72,8 +79,8 @@ enum SideTabChrome {
 
 /// Docked to the right edge of a screen. `fraction` is 0 at the top of the travel and 1 at the bottom.
 enum SideTabPlacement {
-    static let width: CGFloat = 34
-    static let height: CGFloat = 78
+    static let width: CGFloat = 30
+    static let height: CGFloat = 60
 
     /// Missing or non-finite values sit in the middle. Anything else is clamped into 0...1.
     static func fraction(stored: Double?) -> Double {
@@ -144,7 +151,10 @@ final class SideTabController {
         }
         root.onDrag = { [weak self] originY in self?.drag(toOriginY: originY) }
         root.onDragEnd = { [weak self] in self?.endDrag() }
+        root.onHover = { AppDelegate.shared?.noteSideTabHover() }
     }
+
+    var pointerInside: Bool { root.pointerInside }
 
     /// Same alpha the device window is using. Called whenever that opacity changes.
     func setOpacity(_ alpha: CGFloat, animated: Bool) {
@@ -207,11 +217,16 @@ final class SideTabRootView: NSView {
     var onClick: @MainActor () -> Void = {}
     var onDrag: @MainActor (CGFloat) -> Void = { _ in }
     var onDragEnd: @MainActor () -> Void = {}
+    var onHover: @MainActor () -> Void = {}
 
     private let host: NSHostingView<AnyView>
+    private let hover = HoverWatcher()
+    private var tracking: NSTrackingArea?
     private var dragOriginY: CGFloat = 0
     private var dragMouseY: CGFloat = 0
     private var dragged = false
+
+    var pointerInside: Bool { hover.inside }
 
     init(frame: NSRect, host: NSHostingView<AnyView>) {
         self.host = host
@@ -224,6 +239,10 @@ final class SideTabRootView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Show Tomat")
+        // Same tracker the device window uses: entered/exited, active even when the app is in the background.
+        hover.onChange = { [weak self] in
+            MainActor.assumeIsolated { self?.onHover() }
+        }
     }
 
     @available(*, unavailable)
@@ -232,6 +251,15 @@ final class SideTabRootView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(point) ? self : nil }
     override var mouseDownCanMoveWindow: Bool { false }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: hover, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
 
     override func mouseDown(with event: NSEvent) {
         dragged = false
@@ -283,11 +311,14 @@ struct SideTabView: View {
             Text(readout.seconds)
                 .padding(.top, 1)
             dot
-                .padding(.top, 8)
+                .padding(.top, 4)
         }
         .font(.system(size: 11, weight: .regular).monospacedDigit())
         .foregroundStyle(SideTabMidnight.digits)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
+        .padding(.leading, 3)
         .background(shape.fill(SideTabMidnight.body))
         .overlay(shape.strokeBorder(SideTabMidnight.border, lineWidth: 1))
         .onAppear { pulse = kind.pulses }
@@ -329,5 +360,5 @@ private enum SideTabMidnight {
     static let digits = Color(red: 245.0 / 255, green: 228.0 / 255, blue: 186.0 / 255)  // #F5E4BA
     static let dot = Color(red: 219.0 / 255, green: 36.0 / 255, blue: 31.0 / 255)       // #DB241F
     static let overtimeDot = Color(red: 1, green: 0.32, blue: 0.26)
-    static let cornerRadius: CGFloat = 16
+    static let cornerRadius: CGFloat = 12
 }

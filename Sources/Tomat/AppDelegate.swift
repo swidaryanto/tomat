@@ -441,11 +441,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.orderFrontRegardless()
     }
 
+    /// Side tab pointer entered or left. Same 0.2s fade the device window uses.
+    func noteSideTabHover() {
+        applyOpacity(animated: true)
+    }
+
     /// While floating over other windows the timer fades to the chosen opacity,
     /// and turns solid again while the pointer is over it.
     private func applyOpacity(animated: Bool = false) {
-        let alpha = mainWindow.level == .floating && !hover.inside ? CGFloat(Pref.double(Pref.floatOpacity)) : 1
-        sideTab?.setOpacity(alpha, animated: animated)
+        let floating = mainWindow.level == .floating
+        let pref = CGFloat(Pref.double(Pref.floatOpacity))
+        let alpha = SideTabOpacity.alpha(floating: floating, pointerInside: hover.inside, floatOpacity: pref)
+        let tabAlpha = SideTabOpacity.alpha(floating: floating, pointerInside: sideTab?.pointerInside ?? false, floatOpacity: pref)
+        sideTab?.setOpacity(tabAlpha, animated: animated)
         guard abs(mainWindow.alphaValue - alpha) > 0.001 else { return }
         if animated {
             NSAnimationContext.runAnimationGroup { $0.duration = 0.2; mainWindow.animator().alphaValue = alpha }
