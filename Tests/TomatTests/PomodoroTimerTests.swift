@@ -357,6 +357,81 @@ final class DurationLimitTests: XCTestCase {
     }
 }
 
+/// Finishing a focus session ticks off the task on the timer when the setting is on.
+final class AutoCompleteTaskTests: XCTestCase {
+    @MainActor
+    func testAutoCompleteOnTicksOffTheActiveTaskAndPersistsIt() throws {
+        let box = IsolatedDefaults()
+        box.store.set(true, forKey: Pref.autoCompleteTasks)
+        let timer = makeTimer(box)
+        timer.addTask("coba explore")
+        timer.setTaskMinutes(timer.tasks[0], 5)
+        timer.start()
+        timer.finish(includeOvertime: false) // discard path, and the automatic end when overtime is off
+        XCTAssertTrue(timer.tasks[0].done)
+        XCTAssertEqual(timer.label, "")
+        XCTAssertNil(timer.activeTaskID)
+        XCTAssertEqual(timer.phase, .shortBreak)
+        XCTAssertEqual(timer.completedFocus, 1)
+        let saved = try savedTasks(box.store)
+        XCTAssertEqual(saved.map(\.title), ["coba explore"])
+        XCTAssertTrue(saved[0].done)
+    }
+
+    @MainActor
+    func testAutoCompleteOffLeavesTheTaskUnticked() {
+        let box = IsolatedDefaults()
+        box.store.set(false, forKey: Pref.autoCompleteTasks)
+        let timer = makeTimer(box)
+        timer.addTask("coba explore")
+        let id = timer.activeTaskID
+        timer.start()
+        timer.finish(includeOvertime: true)
+        XCTAssertFalse(timer.tasks[0].done)
+        XCTAssertEqual(timer.label, "coba explore")
+        XCTAssertEqual(timer.activeTaskID, id)
+        XCTAssertEqual(timer.phase, .shortBreak)
+        XCTAssertEqual(timer.completedFocus, 1)
+    }
+
+    @MainActor
+    func testAutoCompleteAdvancesToTheNextUnfinishedTask() {
+        let box = IsolatedDefaults()
+        box.store.set(true, forKey: Pref.autoCompleteTasks)
+        let timer = makeTimer(box)
+        timer.addTask("coba explore")
+        timer.addTask("Write up")
+        timer.addTask("Ship")
+        timer.selectTask(timer.tasks[1]) // middle task, so "next" is Ship rather than the first
+        timer.start()
+        timer.finish(includeOvertime: true)
+        XCTAssertFalse(timer.tasks[0].done)
+        XCTAssertTrue(timer.tasks[1].done)
+        XCTAssertFalse(timer.tasks[2].done)
+        XCTAssertEqual(timer.label, "Ship")
+        XCTAssertEqual(timer.activeTaskID, timer.tasks[2].id)
+        XCTAssertEqual(timer.phase, .shortBreak)
+        // Ending the break must not tick off the task now waiting on the timer.
+        timer.finish(includeOvertime: false)
+        XCTAssertFalse(timer.tasks[2].done)
+        XCTAssertEqual(timer.label, "Ship")
+        XCTAssertEqual(timer.phase, .focus)
+    }
+
+    @MainActor
+    func testResetDoesNotTickOffTheTask() {
+        let box = IsolatedDefaults()
+        box.store.set(true, forKey: Pref.autoCompleteTasks)
+        let timer = makeTimer(box)
+        timer.addTask("coba explore")
+        timer.start()
+        timer.reset()
+        XCTAssertFalse(timer.tasks[0].done)
+        XCTAssertEqual(timer.label, "coba explore")
+        XCTAssertEqual(timer.phase, .focus)
+    }
+}
+
 // MARK: - Fixtures
 
 private func utcCalendar() -> Calendar {
@@ -374,6 +449,11 @@ private func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: 
 
 private func write(_ stats: DailyFocus, to defaults: UserDefaults) throws {
     defaults.set(try JSONEncoder().encode(stats), forKey: Pref.dailyStats)
+}
+
+private func savedTasks(_ defaults: UserDefaults, file: StaticString = #filePath, line: UInt = #line) throws -> [TaskItem] {
+    let data = try XCTUnwrap(defaults.data(forKey: Pref.tasks), file: file, line: line)
+    return try JSONDecoder().decode([TaskItem].self, from: data)
 }
 
 private func readDaily(_ defaults: UserDefaults, file: StaticString = #filePath, line: UInt = #line) throws -> DailyFocus {

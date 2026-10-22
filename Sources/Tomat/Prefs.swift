@@ -33,6 +33,7 @@ enum Pref {
     static let floatOpacity = "floatOpacity"     // 0.2–1: the window's opacity while it floats, until hovered
     static let tasks = "tasks"
     static let dailyStats = "dailyStats"     // DailyFocus for the current calendar day
+    static let autoCompleteTasks = "autoCompleteTasks" // tick off the active task when its focus session ends
     static let focusSize = "focusWindowSize"    // "w,h" the user last gave the window while focusing
     static let listSize = "listWindowSize"      // "w,h" with the task list showing
 
@@ -47,6 +48,7 @@ enum Pref {
             overtime: true, overtimeChime: "gentle",
             hotkey: HotkeyPreset.ctrlOptSpace.rawValue,
             menuBarTask: true,
+            autoCompleteTasks: true,
             floatOnTop: "running",
             floatOpacity: 0.6,
             miniStyle: "device",

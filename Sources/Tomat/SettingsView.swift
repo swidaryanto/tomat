@@ -84,6 +84,7 @@ private struct SettingsForm<Content: View>: View {
 private struct GeneralSection: View {
     @AppStorage(Pref.hotkey) private var hotkey = HotkeyPreset.ctrlOptSpace.rawValue
     @AppStorage(Pref.menuBarTask) private var menuBarTask = true
+    @AppStorage(Pref.autoCompleteTasks) private var autoCompleteTasks = true
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.miniStyle) private var miniStyle = "device"
@@ -126,6 +127,9 @@ private struct GeneralSection: View {
             }
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
+            }
+            Toggle(isOn: $autoCompleteTasks) {
+                Label("Tick off task when its session ends", systemImage: "checkmark.circle")
             }
             // SMAppService.mainApp (macOS 13+). Status is read from the service, not stored in Prefs.
             Toggle(isOn: launchAtLogin) {

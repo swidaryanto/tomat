@@ -189,6 +189,9 @@ final class PomodoroTimer {
             updated.completedFocus += 1
             updated.focusedToday += seconds
             applyStats(updated, save: true)
+            // Include, discard, and the automatic end (overtime off) all come through here.
+            // Reset and skipping to a break do not, so they leave the task unticked.
+            if autoCompletesFinishedTask { completeActiveTask() }
             select(completedFocus % 4 == 0 ? .longBreak : .shortBreak)
         } else {
             select(.focus)
@@ -230,15 +233,36 @@ final class PomodoroTimer {
         guard let i = tasks.firstIndex(where: { $0.id == item.id }) else { return }
         tasks[i].done.toggle()
         guard tasks[i].done, item.id == activeTaskID else { return }
-        // Move on to the next unfinished task. selectTask keeps a running countdown;
-        // with nothing left, drop the name instead of leaving the finished task on screen.
-        if let next = nextUnfinishedTask(after: item.id) {
+        advanceAfterCompleting(item.id)
+    }
+
+    /// Marks the task on the timer done and moves to the next unfinished one.
+    /// `tasks` persists itself. A running session only changes label; with nothing left, the name clears.
+    private func completeActiveTask() {
+        guard let id = activeTaskID, let i = tasks.firstIndex(where: { $0.id == id }) else { return }
+        if !tasks[i].done { tasks[i].done = true }
+        advanceAfterCompleting(id)
+    }
+
+    /// The unfinished task after `id` takes the timer. With none left, the name clears.
+    /// selectTask keeps a running countdown; an idle timer adopts the next task's time box.
+    private func advanceAfterCompleting(_ id: UUID) {
+        if let next = nextUnfinishedTask(after: id) {
             selectTask(next)
         } else {
             activeTaskID = nil
             label = ""
             if !isActive { select(.focus) }
         }
+    }
+
+    /// ON by default. The timer's own defaults win when the key is set there, so tests can pin it;
+    /// otherwise the registered default (and the Settings toggle) on the standard store apply.
+    private var autoCompletesFinishedTask: Bool {
+        if defaults.object(forKey: Pref.autoCompleteTasks) != nil {
+            return defaults.bool(forKey: Pref.autoCompleteTasks)
+        }
+        return Pref.bool(Pref.autoCompleteTasks)
     }
 
     /// The unfinished task after `id`, or the first unfinished one if none follows.
