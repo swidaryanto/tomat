@@ -246,7 +246,7 @@ private struct DurationMenu: View {
     let item: TaskItem
     let theme: Theme
     var showControls = false
-    private let choices = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120]
+    private let choices = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120].filter { $0 >= DurationLimit.minimumMinutes }
     private static let tomato = Color(red: 0.89, green: 0.27, blue: 0.20)
 
     var body: some View {

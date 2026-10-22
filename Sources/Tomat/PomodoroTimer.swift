@@ -40,6 +40,25 @@ struct TaskItem: Identifiable, Codable, Equatable {
     var done = false
 }
 
+/// Focus sessions and minutes for one local calendar day.
+/// A stored record from any other day resolves to an empty today, which is the midnight reset.
+struct DailyFocus: Codable, Equatable {
+    var day: String
+    var completedFocus: Int
+    var focusedToday: TimeInterval
+
+    static func stamp(_ date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    static func current(stored: DailyFocus?, now: Date, calendar: Calendar) -> DailyFocus {
+        let today = stamp(now, calendar: calendar)
+        if let stored, stored.day == today { return stored }
+        return DailyFocus(day: today, completedFocus: 0, focusedToday: 0)
+    }
+}
+
 /// Elapsed-time based timer: we store when the current run segment started plus time
 /// banked from earlier segments, so pausing/sleeping never drifts the countdown.
 @MainActor
@@ -63,14 +82,34 @@ final class PomodoroTimer {
     private var lastChimeMinute = 0
     private var ticker: Timer?
 
-    init() {
+    private let defaults: UserDefaults
+    /// Nil in the app, so day checks follow the live calendar (time zone changes included). Tests pin one.
+    private let calendarOverride: Calendar?
+    private var calendar: Calendar { calendarOverride ?? .current }
+    private let clock: () -> Date
+    @ObservationIgnored private var stats = DailyFocus(day: "", completedFocus: 0, focusedToday: 0)
+    /// Not actor-isolated so `deinit` can drop the observer token.
+    @ObservationIgnored private nonisolated(unsafe) var dayChangeObserver: NSObjectProtocol?
+
+    init(defaults: UserDefaults = .standard, clock: @escaping () -> Date = { Date() }, calendar: Calendar? = nil) {
+        self.defaults = defaults
+        self.clock = clock
+        self.calendarOverride = calendar
         Pref.registerDefaults()
         duration = TimeInterval(Phase.focus.minutes * 60)
-        tasks = Self.loadTasks()
+        tasks = Self.loadTasks(from: defaults)
+        applyStats(DailyFocus.current(stored: Self.storedDailyStats(from: defaults), now: clock(), calendar: self.calendar), save: false)
         if let first = tasks.first(where: { !$0.done }) {
             activeTaskID = first.id
             label = first.title
             duration = TimeInterval(first.minutes * 60)
+        }
+        watchDayChanges()
+    }
+
+    deinit {
+        if let dayChangeObserver {
+            NotificationCenter.default.removeObserver(dayChangeObserver)
         }
     }
 
@@ -114,11 +153,13 @@ final class PomodoroTimer {
     }
 
     /// −/+ keys. Adding time while in overtime pulls you back into the countdown.
-    /// During focus the active task's time box follows along.
+    /// During focus the active task's time box follows along, never below `DurationLimit`.
     func adjust(minutes: Int) {
-        duration = max(60, duration + TimeInterval(minutes * 60))
+        duration = max(DurationLimit.minimumSeconds, duration + TimeInterval(minutes * 60))
         if !isOvertime { lastOvertimeMinute = -1 }
-        if phase == .focus, let i = activeIndex { tasks[i].minutes = Int(duration / 60) }
+        if phase == .focus, let i = activeIndex {
+            tasks[i].minutes = max(DurationLimit.minimumMinutes, Int(duration / 60))
+        }
     }
 
     func select(_ newPhase: Phase) {
@@ -138,11 +179,19 @@ final class PomodoroTimer {
     }
 
     /// Ends the session. `includeOvertime` decides whether extra minutes count toward today's focus total.
+    /// A session that ends after midnight counts toward the new day.
     func finish(includeOvertime: Bool) {
         pause()
+        rollDayIfNeeded()
         if phase == .focus {
-            completedFocus += 1
-            focusedToday += includeOvertime ? elapsed : min(elapsed, duration)
+            let seconds = includeOvertime ? elapsed : min(elapsed, duration)
+            var updated = stats
+            updated.completedFocus += 1
+            updated.focusedToday += seconds
+            applyStats(updated, save: true)
+            // Include, discard, and the automatic end (overtime off) all come through here.
+            // Reset and skipping to a break do not, so they leave the task unticked.
+            if autoCompletesFinishedTask { completeActiveTask() }
             select(completedFocus % 4 == 0 ? .longBreak : .shortBreak)
         } else {
             select(.focus)
@@ -184,9 +233,43 @@ final class PomodoroTimer {
         guard let i = tasks.firstIndex(where: { $0.id == item.id }) else { return }
         tasks[i].done.toggle()
         guard tasks[i].done, item.id == activeTaskID else { return }
-        activeTaskID = nil
-        guard !isActive else { return }
-        if let next = openTasks.first { selectTask(next) } else { label = ""; select(.focus) }
+        advanceAfterCompleting(item.id)
+    }
+
+    /// Marks the task on the timer done and moves to the next unfinished one.
+    /// `tasks` persists itself. A running session only changes label; with nothing left, the name clears.
+    private func completeActiveTask() {
+        guard let id = activeTaskID, let i = tasks.firstIndex(where: { $0.id == id }) else { return }
+        if !tasks[i].done { tasks[i].done = true }
+        advanceAfterCompleting(id)
+    }
+
+    /// The unfinished task after `id` takes the timer. With none left, the name clears.
+    /// selectTask keeps a running countdown; an idle timer adopts the next task's time box.
+    private func advanceAfterCompleting(_ id: UUID) {
+        if let next = nextUnfinishedTask(after: id) {
+            selectTask(next)
+        } else {
+            activeTaskID = nil
+            label = ""
+            if !isActive { select(.focus) }
+        }
+    }
+
+    /// ON by default. The timer's own defaults win when the key is set there, so tests can pin it;
+    /// otherwise the registered default (and the Settings toggle) on the standard store apply.
+    private var autoCompletesFinishedTask: Bool {
+        if defaults.object(forKey: Pref.autoCompleteTasks) != nil {
+            return defaults.bool(forKey: Pref.autoCompleteTasks)
+        }
+        return Pref.bool(Pref.autoCompleteTasks)
+    }
+
+    /// The unfinished task after `id`, or the first unfinished one if none follows.
+    private func nextUnfinishedTask(after id: UUID) -> TaskItem? {
+        guard let start = tasks.firstIndex(where: { $0.id == id }) else { return openTasks.first }
+        if let next = tasks[(start + 1)...].first(where: { !$0.done }) { return next }
+        return tasks[..<start].first(where: { !$0.done })
     }
 
     func adjustTask(_ item: TaskItem, minutes: Int) {
@@ -195,7 +278,7 @@ final class PomodoroTimer {
 
     func setTaskMinutes(_ item: TaskItem, _ minutes: Int) {
         guard let i = tasks.firstIndex(where: { $0.id == item.id }) else { return }
-        tasks[i].minutes = max(5, minutes)
+        tasks[i].minutes = max(DurationLimit.minimumMinutes, minutes)
         if item.id == activeTaskID, !isActive, phase == .focus { duration = TimeInterval(tasks[i].minutes * 60) }
     }
 
@@ -219,12 +302,56 @@ final class PomodoroTimer {
 
     private func saveTasks() {
         guard persistTasks else { return }
-        if let data = try? JSONEncoder().encode(tasks) { UserDefaults.standard.set(data, forKey: Pref.tasks) }
+        if let data = try? JSONEncoder().encode(tasks) { defaults.set(data, forKey: Pref.tasks) }
     }
 
-    private static func loadTasks() -> [TaskItem] {
-        guard let data = UserDefaults.standard.data(forKey: Pref.tasks) else { return [] }
+    private static func loadTasks(from defaults: UserDefaults) -> [TaskItem] {
+        guard let data = defaults.data(forKey: Pref.tasks) else { return [] }
         return (try? JSONDecoder().decode([TaskItem].self, from: data)) ?? []
+    }
+
+    // MARK: - Today's stats
+
+    /// Zeros the counters when `now` falls on a different calendar day than the stored record.
+    /// Checked on launch (via `init`), when a session ends, and on `NSCalendarDayChanged`.
+    func rollDayIfNeeded(at now: Date? = nil) {
+        let resolved = DailyFocus.current(stored: stats, now: now ?? clock(), calendar: calendar)
+        guard resolved != stats else { return }
+        applyStats(resolved, save: true)
+    }
+
+    private func applyStats(_ next: DailyFocus, save: Bool) {
+        stats = next
+        completedFocus = next.completedFocus
+        focusedToday = next.focusedToday
+        if save { saveDailyStats() }
+    }
+
+    private func saveDailyStats() {
+        guard persistTasks else { return } // snapshot mode must not write the user's day either
+        if let data = try? JSONEncoder().encode(stats) { defaults.set(data, forKey: Pref.dailyStats) }
+    }
+
+    private static func storedDailyStats(from defaults: UserDefaults) -> DailyFocus? {
+        guard let data = defaults.data(forKey: Pref.dailyStats) else { return nil }
+        return try? JSONDecoder().decode(DailyFocus.self, from: data)
+    }
+
+    /// `NSCalendarDayChanged` is posted on the main thread at local midnight (and when a time-zone change crosses a day).
+    private func watchDayChanges() {
+        dayChangeObserver = NotificationCenter.default.addObserver(
+            forName: .NSCalendarDayChanged,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.rollDayIfNeeded() }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.rollDayIfNeeded() }
+                }
+            }
+        }
     }
 
     // MARK: - Ticking

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // Written out by hand: the @Entry shortcut is a macro, and macro plugins only ship with Xcode.
@@ -524,7 +525,8 @@ private struct ScreenContent: View {
     }
 }
 
-/// Editable task name on the screen; renames the active task too.
+/// Task name on the screen. At rest it is the same text as before; a click turns it into a field.
+/// Return or clicking away commits through `setLabel` (which also renames the active task). Escape reverts.
 private struct LabelField: View {
     @Environment(PomodoroTimer.self) private var timer
     let theme: Theme
@@ -532,37 +534,230 @@ private struct LabelField: View {
     var size: CGFloat = 15
     /// Custom placeholder color (Midnight's grille wants it white); nil = system grey.
     var placeholder: Color? = nil
+    @State private var editing = false
+
+    private var placeholderText: String { "What are you working on?" }
+
+    private var placeholderColor: Color { placeholder ?? Color(nsColor: .placeholderTextColor) }
 
     var body: some View {
-        Group {
-            if Snapshot.isActive {
-                // ImageRenderer can't draw text fields; show the text they'd contain.
-                Text(timer.label.isEmpty ? "What are you working on?" : timer.label)
-                    .foregroundStyle(timer.label.isEmpty ? (placeholder ?? theme.label.opacity(0.6)) : theme.label)
-            } else if timer.phase == .focus {
-                // macOS ignores colors on a TextField's own placeholder, so when a custom color is
-                // wanted we draw the placeholder ourselves underneath an empty field.
-                ZStack(alignment: leading ? .leading : .center) {
-                    if let placeholder, timer.label.isEmpty {
-                        Text("What are you working on?")
-                            .foregroundStyle(placeholder)
-                            .allowsHitTesting(false)
-                    }
-                    TextField(placeholder == nil ? "What are you working on?" : "",
-                              text: Binding(get: { timer.label }, set: { timer.setLabel($0) }))
-                        .textFieldStyle(.plain)
-                        .multilineTextAlignment(leading ? .leading : .center)
-                        .onSubmit {
-                            guard !timer.isRunning else { return }
-                            timer.start()
-                        }
+        content
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(theme.label)
+    }
+
+    @ViewBuilder private var content: some View {
+        if Snapshot.isActive {
+            // ImageRenderer can't draw text fields; show the text they'd contain.
+            Text(timer.label.isEmpty ? placeholderText : timer.label)
+                .foregroundStyle(timer.label.isEmpty ? (placeholder ?? theme.label.opacity(0.6)) : theme.label)
+                .lineLimit(1)
+        } else if timer.phase != .focus {
+            Text(timer.phase == .shortBreak ? "Take a breather" : "Long rest, step away")
+        } else if editing {
+            InlineLabelEditor(
+                text: timer.label,
+                alignment: leading ? .left : .center,
+                fontSize: size,
+                textColor: NSColor(theme.label),
+                placeholder: placeholderText,
+                placeholderColor: NSColor(placeholderColor),
+                onCommit: { text in
+                    timer.setLabel(text)
+                    editing = false
+                },
+                onCancel: { editing = false }
+            )
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            // Same line as the old field: full width, centered or leading, no chrome.
+            // The overlay takes the click. The window is movable by its background, and a plain
+            // TextField never became first responder, so the click has to land on our own view.
+            Text(timer.label.isEmpty ? placeholderText : timer.label)
+                .foregroundStyle(timer.label.isEmpty ? placeholderColor : theme.label)
+                .lineLimit(1)
+                .allowsHitTesting(false)
+                .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
+                .overlay {
+                    LabelHitArea { editing = true }
                 }
+        }
+    }
+}
+
+/// Clear view over the title. `mouseDownCanMoveWindow` is false so the click edits instead of dragging.
+private struct LabelHitArea: NSViewRepresentable {
+    var onClick: () -> Void
+
+    func makeNSView(context: Context) -> HitView {
+        let view = HitView()
+        view.onClick = onClick
+        return view
+    }
+
+    func updateNSView(_ view: HitView, context: Context) {
+        view.onClick = onClick
+    }
+
+    final class HitView: NSView {
+        var onClick: () -> Void = {}
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            // Take the whole title line, not a zero-size intrinsic box.
+            setContentHuggingPriority(.defaultLow, for: .horizontal)
+            setContentHuggingPriority(.defaultLow, for: .vertical)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+
+        override func mouseDown(with event: NSEvent) {
+            // Swap the title for a field after this mouseDown returns. Replacing the view mid-event crashes.
+            let click = onClick
+            DispatchQueue.main.async { click() }
+        }
+    }
+}
+
+/// One-line field that opens focused with the text selected. Resigning commits; Escape cancels.
+private struct InlineLabelEditor: NSViewRepresentable {
+    var text: String
+    var alignment: NSTextAlignment
+    var fontSize: CGFloat
+    var textColor: NSColor
+    var placeholder: String
+    var placeholderColor: NSColor
+    var onCommit: (String) -> Void
+    var onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> EditorField {
+        let field = EditorField(string: text)
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.maximumNumberOfLines = 1
+        field.lineBreakMode = .byTruncatingTail
+        field.delegate = context.coordinator
+        field.setContentHuggingPriority(.required, for: .vertical)
+        field.setContentCompressionResistancePriority(.required, for: .vertical)
+        if let cell = field.cell as? NSTextFieldCell {
+            cell.isScrollable = true
+            cell.wraps = false
+        }
+        apply(field)
+        context.coordinator.bind(field, onCommit: onCommit, onCancel: onCancel)
+        return field
+    }
+
+    func updateNSView(_ field: EditorField, context: Context) {
+        apply(field)
+        context.coordinator.onCommit = onCommit
+        context.coordinator.onCancel = onCancel
+        // Don't stomp text the user is in the middle of typing.
+        if field.currentEditor() == nil, field.stringValue != text {
+            field.stringValue = text
+        }
+    }
+
+    private func apply(_ field: NSTextField) {
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+        field.font = font
+        field.textColor = textColor
+        field.alignment = alignment
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .font: font,
+            .foregroundColor: placeholderColor,
+        ])
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var onCommit: (String) -> Void = { _ in }
+        var onCancel: () -> Void = {}
+        private weak var field: EditorField?
+        private var finished = false
+
+        func bind(_ field: EditorField, onCommit: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+            self.field = field
+            self.onCommit = onCommit
+            self.onCancel = onCancel
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                end(commit: false, text: "", resign: true)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                end(commit: true, text: textView.string, resign: true)
+                return true
+            }
+            return false
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if Self.movement(in: obj) == NSTextMovement.cancel.rawValue {
+                end(commit: false, text: "", resign: false)
             } else {
-                Text(timer.phase == .shortBreak ? "Take a breather" : "Long rest, step away")
+                end(commit: true, text: field.stringValue, resign: false)
             }
         }
-        .font(.system(size: size, weight: .medium))
-        .foregroundStyle(theme.label)
+
+        /// Return and Escape still need to drop first responder. Click-away is already ending, so it must not resign again.
+        /// Resigning is deferred: AppKit is still inside the field editor when Return or Escape arrives.
+        private func end(commit: Bool, text: String, resign: Bool) {
+            guard !finished else { return }
+            finished = true
+            let commitAction = onCommit
+            let cancelAction = onCancel
+            let field = field
+            DispatchQueue.main.async {
+                if resign { field?.window?.makeFirstResponder(nil) }
+                if commit { commitAction(text) } else { cancelAction() }
+            }
+        }
+
+        private static func movement(in notification: Notification) -> Int {
+            let raw = notification.userInfo?["NSTextMovement"]
+            if let number = raw as? NSNumber { return number.intValue }
+            if let value = raw as? Int { return value }
+            return NSTextMovement.other.rawValue
+        }
+    }
+}
+
+/// Borderless field that accepts the click and selects its text when it becomes first responder.
+private final class EditorField: NSTextField {
+    private var didFocus = false
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !didFocus else { return }
+        didFocus = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.makeKey()
+            window.makeFirstResponder(self)
+            self.currentEditor()?.selectAll(nil)
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { currentEditor()?.selectAll(nil) }
+        return ok
     }
 }
 

@@ -13,6 +13,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var mainWindow: NSWindow!
     private var mainContent: NSHostingController<AnyView>!
     private var settingsWindow: NSWindow?
+    private var sideTab: SideTabController?
+    /// The mini strip was hidden because the side tab took its place.
+    private var miniSuppressed = false
+    /// The user opened the window from the side tab, so the next tick must not hide it again.
+    private var miniHeldOpen = false
+    /// Side-tab open is the full task list, not the floating mini strip, until that window hides.
+    private var presentingExpandedList = false
     private var appliedLook: (layout: WindowLayout, theme: String)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -26,11 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSApp.mainMenu = makeMainMenu()
         setUpStatusItem()
         mainWindow = makeMainWindow()
+        sideTab = SideTabController()
         watchTitleBarDoubleClicks()
         watchHover()
         observeTimer()
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppDelegate.shared?.refreshChrome() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppDelegate.shared?.sideTab?.relayout() }
         }
 
         HotKeyCenter.shared.onPress = {
@@ -77,6 +88,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // MARK: - Windows
 
     func showMain() {
+        if SideTabVisibility.shown(preferenceOn: Pref.bool(Pref.showSideTab), sessionActive: timer.isActive) {
+            miniHeldOpen = true
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+    }
+
+    /// Side tab click: hide the device when it is on screen, otherwise open the full task list.
+    func toggleMainFromSideTab() {
+        guard mainWindow.isVisible else {
+            showExpandedList()
+            return
+        }
+        // A deliberate hide must not be undone by the mini-strip restore on the next tick.
+        // Hide first, then drop the forced list layout, so the window does not flash the mini strip.
+        miniHeldOpen = false
+        miniSuppressed = false
+        presentingExpandedList = false
+        mainWindow.orderOut(nil)
+        WindowLayout.forced = nil
+    }
+
+    /// Clock, controls, and the TASKS list at the list window's size, not the floating mini strip.
+    private func showExpandedList() {
+        presentingExpandedList = true
+        miniHeldOpen = true
+        miniSuppressed = false
+        WindowLayout.forced = .tasks
+        applyLayout(animate: false)
+        mainWindow.level = .normal
+        mainWindow.alphaValue = 1
         NSApp.activate(ignoringOtherApps: true)
         mainWindow.makeKeyAndOrderFront(nil)
     }
@@ -383,19 +425,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func refreshChrome() {
+        // Once that window is gone, focus mode and floating can apply again.
+        if presentingExpandedList && !mainWindow.isVisible {
+            presentingExpandedList = false
+            WindowLayout.forced = nil
+        }
         updateStatusButton()
         applyLayoutIfChanged() // focus mode: fold the list away while a focus session runs
 
         let float = Pref.string(Pref.floatOnTop)
-        mainWindow.level = (float == "always" || (float == "running" && timer.isRunning)) ? .floating : .normal
+        let floating = !presentingExpandedList && (float == "always" || (float == "running" && timer.isRunning))
+        mainWindow.level = floating ? .floating : .normal
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
         applyOpacity()
+        // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
+        let tabVisible = SideTabVisibility.shown(preferenceOn: Pref.bool(Pref.showSideTab), sessionActive: timer.isActive)
+        sideTab?.sync(sessionActive: timer.isActive)
+        syncMiniTimer(sideTabVisible: tabVisible)
+    }
+
+    /// The floating mini strip and the side tab never share the screen. Closing the tab, or ending
+    /// the session, puts the strip back the way it was.
+    private func syncMiniTimer(sideTabVisible: Bool) {
+        if !sideTabVisible { miniHeldOpen = false }
+        let hide = SideTabChrome.hideMiniTimer(
+            sideTabVisible: sideTabVisible,
+            windowIsMini: WindowState.shared.isMini,
+            userHeldOpen: miniHeldOpen
+        )
+        if hide {
+            guard mainWindow.isVisible else { return }
+            miniSuppressed = true
+            mainWindow.orderOut(nil)
+            return
+        }
+        guard miniSuppressed else { return }
+        miniSuppressed = false
+        guard !mainWindow.isVisible else { return }
+        mainWindow.orderFrontRegardless()
+    }
+
+    /// Side tab pointer entered or left. Same 0.2s fade the device window uses.
+    func noteSideTabHover() {
+        applyOpacity(animated: true)
     }
 
     /// While floating over other windows the timer fades to the chosen opacity,
     /// and turns solid again while the pointer is over it.
     private func applyOpacity(animated: Bool = false) {
-        let alpha = mainWindow.level == .floating && !hover.inside ? CGFloat(Pref.double(Pref.floatOpacity)) : 1
+        let floating = mainWindow.level == .floating
+        let pref = CGFloat(Pref.double(Pref.floatOpacity))
+        let alpha = SideTabOpacity.alpha(floating: floating, pointerInside: hover.inside, floatOpacity: pref)
+        let tabAlpha = SideTabOpacity.alpha(floating: floating, pointerInside: sideTab?.pointerInside ?? false, floatOpacity: pref)
+        sideTab?.setOpacity(tabAlpha, animated: animated)
         guard abs(mainWindow.alphaValue - alpha) > 0.001 else { return }
         if animated {
             NSAnimationContext.runAnimationGroup { $0.duration = 0.2; mainWindow.animator().alphaValue = alpha }
