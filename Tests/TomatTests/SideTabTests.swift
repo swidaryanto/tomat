@@ -17,6 +17,67 @@ final class SideTabVisibilityTests: XCTestCase {
     }
 }
 
+/// Mini strip's third choice replaces the old Show side tab toggle.
+final class MiniStripStyleTests: XCTestCase {
+    func testOnlySideTabModeShowsTheEdgeTab() {
+        XCTAssertTrue(Pref.MiniStyle.showsSideTab(Pref.MiniStyle.sideTab))
+        XCTAssertFalse(Pref.MiniStyle.showsSideTab(Pref.MiniStyle.device))
+        XCTAssertFalse(Pref.MiniStyle.showsSideTab(Pref.MiniStyle.minimal))
+        XCTAssertFalse(Pref.MiniStyle.showsSideTab(""))
+    }
+
+    func testDefaultOnSideTabBecomesTheMiniStripMode() throws {
+        let (defaults, name) = try freshDefaults()
+        defaults.register(defaults: [Pref.showSideTab: true, Pref.miniStyle: Pref.MiniStyle.device])
+        Pref.migrateSideTabPreference(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: Pref.miniStyle), Pref.MiniStyle.sideTab)
+        XCTAssertTrue(Pref.showsSideTab(in: defaults))
+        XCTAssertNil(defaults.persistentDomain(forName: name)?[Pref.showSideTab])
+        XCTAssertNotNil(defaults.object(forKey: Pref.miniStripSideTabMigrated))
+        defaults.removePersistentDomain(forName: name)
+    }
+
+    func testSideTabOnReplacesASavedDeviceOrMinimalChoice() throws {
+        let (defaults, name) = try freshDefaults()
+        defaults.register(defaults: [Pref.showSideTab: true])
+        defaults.set(true, forKey: Pref.showSideTab)
+        defaults.set(Pref.MiniStyle.minimal, forKey: Pref.miniStyle)
+        Pref.migrateSideTabPreference(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: Pref.miniStyle), Pref.MiniStyle.sideTab)
+        defaults.removePersistentDomain(forName: name)
+    }
+
+    func testSideTabOffKeepsTheFloatingStrip() throws {
+        let (defaults, name) = try freshDefaults()
+        defaults.register(defaults: [Pref.showSideTab: true, Pref.miniStyle: Pref.MiniStyle.device])
+        defaults.set(false, forKey: Pref.showSideTab)
+        defaults.set(Pref.MiniStyle.minimal, forKey: Pref.miniStyle)
+        Pref.migrateSideTabPreference(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: Pref.miniStyle), Pref.MiniStyle.minimal)
+        XCTAssertFalse(Pref.showsSideTab(in: defaults))
+        XCTAssertNil(defaults.persistentDomain(forName: name)?[Pref.showSideTab])
+        defaults.removePersistentDomain(forName: name)
+    }
+
+    func testALaterMiniStripChoiceSurvivesTheNextLaunch() throws {
+        let (defaults, name) = try freshDefaults()
+        defaults.register(defaults: [Pref.showSideTab: true])
+        Pref.migrateSideTabPreference(in: defaults)
+        defaults.set(Pref.MiniStyle.device, forKey: Pref.miniStyle)
+        Pref.migrateSideTabPreference(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: Pref.miniStyle), Pref.MiniStyle.device)
+        XCTAssertFalse(Pref.showsSideTab(in: defaults))
+        defaults.removePersistentDomain(forName: name)
+    }
+
+    private func freshDefaults() throws -> (UserDefaults, String) {
+        let name = "TomatTests.miniStrip.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        return (defaults, name)
+    }
+}
+
 /// Phase of the pill. The panel reads this off the timer; the mapping itself is pure.
 final class SideTabKindTests: XCTestCase {
     func testFocusDimsWhenPaused() {

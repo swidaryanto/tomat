@@ -185,7 +185,7 @@ final class SideTabController {
 
     /// Show while a session is active and the setting is on; hide when the timer is idle.
     func sync(sessionActive: Bool) {
-        let show = SideTabVisibility.shown(preferenceOn: Pref.bool(Pref.showSideTab), sessionActive: sessionActive)
+        let show = SideTabVisibility.shown(preferenceOn: Pref.showsSideTab(), sessionActive: sessionActive)
         guard show else {
             if panel.isVisible { panel.orderOut(nil) }
             return

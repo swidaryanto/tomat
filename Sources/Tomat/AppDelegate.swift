@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func showMain() {
         // The mini strip never shares the screen with the side tab. Open the task list instead.
-        if SideTabVisibility.shown(preferenceOn: Pref.bool(Pref.showSideTab), sessionActive: timer.isActive) {
+        if SideTabVisibility.shown(preferenceOn: Pref.showsSideTab(), sessionActive: timer.isActive) {
             showExpandedList()
             return
         }
@@ -279,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     static let miniMinWidth: CGFloat = 190
 
     static func miniMinSize(for theme: Theme) -> NSSize {
-        guard Pref.string(Pref.miniStyle) == "minimal" else { return NSSize(width: miniMinWidth, height: 72) }
+        guard Pref.string(Pref.miniStyle) == Pref.MiniStyle.minimal else { return NSSize(width: miniMinWidth, height: 72) }
         // Minimal: exactly the screen around the digits (plus the window's 5pt margin).
         let strip = NSHostingView(rootView: MinimalStrip(theme: theme).padding(5).environment(PomodoroTimer.shared))
         let fit = strip.fittingSize
@@ -289,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The minimal strip hugs its digits: whenever it's showing, the window snaps to its size,
     /// keeping the side nearest the screen edge so a strip tucked in a corner stays there.
     private func snapToMinimalStrip(animate: Bool) {
-        guard Pref.string(Pref.miniStyle) == "minimal", WindowState.shared.isMini else { return }
+        guard Pref.string(Pref.miniStyle) == Pref.MiniStyle.minimal, WindowState.shared.isMini else { return }
         let size = Self.miniMinSize(for: Theme.named(Pref.string(Pref.theme)))
         let f = mainWindow.frame
         guard abs(f.width - size.width) > 0.5 || abs(f.height - size.height) > 0.5 else { return }
@@ -450,7 +450,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func refreshChrome() {
         // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
-        let tabVisible = SideTabVisibility.shown(preferenceOn: Pref.bool(Pref.showSideTab), sessionActive: timer.isActive)
+        let tabVisible = SideTabVisibility.shown(preferenceOn: Pref.showsSideTab(), sessionActive: timer.isActive)
         // Don't key this off isVisible. The click sets the list before (and while) the window
         // is ordered in; a "not visible" check here used to drop the list on the next tick
         // and the autosaved mini strip came back.
