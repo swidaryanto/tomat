@@ -184,8 +184,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Grow the task list out of the side tab.
     private func revealFromSideTab() {
         guard geniePhase == .idle else { return }
-        // Menu bar focusing a window that's already up: leave it there.
-        if mainWindow.isVisible {
+        // Already on screen and opaque: menu bar focusing it. Alpha 0 still counts as
+        // hidden — ordering that front here skipped the reverse genie and popped the window.
+        if mainWindow.isVisible && mainWindow.alphaValue > CGFloat(0.5) {
             holdListOpen()
             mainWindow.alphaValue = CGFloat(1)
             NSApp.activate(ignoringOtherApps: true)
@@ -199,15 +200,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         geniePhase = .revealing
         updateMiniState()
         sideTab?.sync(sessionActive: timer.isActive)
-        // orderFront restores the autosaved frame. Come in transparent with autosave off and lock the list size.
+        // Lock the list frame with autosave off, while the window stays ordered out.
+        // orderFront belongs to the genie completion; doing it here showed the window immediately.
         withoutAnimation {
             self.mainWindow.alphaValue = CGFloat(0)
             self.suspendFrameAutosave()
-            NSApp.activate(ignoringOtherApps: true)
-            self.mainWindow.makeKeyAndOrderFront(nil)
-            self.mainWindow.alphaValue = CGFloat(0)
+            if self.mainWindow.isVisible {
+                self.mainWindow.orderOut(nil)
+            }
             self.applyLayout(animate: false)
             self.mainWindow.contentView?.layoutSubtreeIfNeeded()
+            self.mainWindow.alphaValue = CGFloat(0)
+            if self.mainWindow.isVisible {
+                self.mainWindow.orderOut(nil)
+            }
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         genieAnimator.show(window: mainWindow, from: sideTabFrame(), reduceMotion: reduceMotion) {
@@ -216,12 +222,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Still ordered in, alpha 0, so putting the real frame back isn't visible.
-    /// A setFrame after orderOut is discarded and the autosaved mini strip would return.
+    /// Restore the real frame and alpha only while the window is ordered out.
+    /// Never orderFront: that put the timer back on screen and hid the side tab under it.
     private func finishTuck(restoring home: NSRect) {
         guard geniePhase == .tucking else { return }
+        mainWindow.alphaValue = CGFloat(0)
+        if mainWindow.isVisible {
+            mainWindow.orderOut(nil)
+        }
         withoutAnimation {
-            self.mainWindow.alphaValue = CGFloat(0)
             // Remember the real floor first. Reduce Motion never relaxed it, and the
             // frame has to be free to move back before that floor is put on again.
             if self.genieMinSize == nil { self.genieMinSize = self.minimumSize }
@@ -231,14 +240,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self.mainWindow.setFrame(home, display: false)
         }
         restoreMinimumSize()
+        if mainWindow.isVisible {
+            mainWindow.orderOut(nil)
+        }
+        // Setting the autosave name can apply the saved frame and order the window in.
         restoreFrameAutosave()
+        if mainWindow.isVisible {
+            mainWindow.alphaValue = CGFloat(0)
+            mainWindow.orderOut(nil)
+        }
         mainWindow.orderOut(nil)
-        mainWindow.alphaValue = CGFloat(1)
+        if !mainWindow.isVisible {
+            mainWindow.alphaValue = CGFloat(1)
+        }
         geniePhase = .idle
         genieHome = nil
         miniSuppressed = true
         presentingExpandedList = false
         miniHeldOpen = false
+        sideTab?.sync(sessionActive: timer.isActive)
     }
 
     private func finishReveal() {
@@ -257,9 +277,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func sideTabFrame() -> NSRect {
-        if let tab = sideTab { return tab.anchoredFrame() }
-        let screen = (mainWindow.screen ?? NSScreen.main)?.visibleFrame ?? mainWindow.frame
-        return SideTabPlacement.frame(on: screen, fraction: SideTabPlacement.storedFraction())
+        let screen = mainWindow.screen ?? NSScreen.screens.first ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? mainWindow.frame
+        let besideWindow = SideTabPlacement.frame(on: visible, fraction: SideTabPlacement.storedFraction())
+        guard let anchored = sideTab?.anchoredFrame(), anchored.width > 1, anchored.height > 1 else {
+            return besideWindow
+        }
+        // An unplaced panel sits at the origin, left of the window, and the funnel
+        // collapses that way. The tab the user sees is flush with the right edge.
+        if anchored.midX + 1 < mainWindow.frame.minX {
+            return besideWindow
+        }
+        return anchored
     }
 
     private func restoreMinimumSize() {
@@ -668,7 +697,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             listHeldOpen: presentingExpandedList
         ), geniePhase == .idle {
             sideTab?.sync(sessionActive: timer.isActive)
-            tuckIntoSideTab()
+            if miniSuppressed {
+                // Already genied away. A later tick must not play it again or order it front.
+                mainWindow.orderOut(nil)
+            } else {
+                tuckIntoSideTab()
+            }
         }
         updateStatusButton()
         applyLayoutIfChanged() // focus mode: fold the list away while a focus session runs
@@ -681,6 +715,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.level = floating ? .floating : .normal
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
         if geniePhase == .idle { applyOpacity() }
+        // Session running in side-tab mode, list not held open: stay ordered out.
+        // Layout and frame autosave run above and must not leave the window up.
+        if sideMode, timer.isActive, !presentingExpandedList, geniePhase == .idle, mainWindow.isVisible {
+            mainWindow.orderOut(nil)
+        }
         sideTab?.sync(sessionActive: timer.isActive)
         syncMiniTimer(sideTabVisible: tabVisible)
     }

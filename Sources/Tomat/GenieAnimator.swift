@@ -118,8 +118,10 @@ final class GenieAnimator {
         panel.isExcludedFromWindowsMenu = true
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        panel.setFrame(box, display: false)
 
-        let host = NSView(frame: NSRect(origin: .zero, size: box.size))
+        // Non-flipped, so view points match screen points once the overlay origin is removed.
+        let host = GenieSurface(frame: NSRect(origin: .zero, size: panel.frame.size))
         host.wantsLayer = true
         host.layerContentsRedrawPolicy = .never
         panel.contentView = host
@@ -127,12 +129,20 @@ final class GenieAnimator {
             completion()
             return
         }
+        hostLayer.isGeometryFlipped = host.isFlipped
         hostLayer.backgroundColor = NSColor.clear.cgColor
         hostLayer.isOpaque = false
         hostLayer.masksToBounds = false
 
-        let localWindow = Self.local(windowRect, in: box)
-        let localTab = Self.local(tabRect, in: box)
+        let converted = Self.aligned(
+            Self.local(windowRect, host: host, overlayFrame: panel.frame),
+            Self.local(tabRect, host: host, overlayFrame: panel.frame),
+            screenWindow: windowRect,
+            screenTab: tabRect,
+            in: host
+        )
+        let localWindow = converted.0
+        let localTab = converted.1
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -152,10 +162,14 @@ final class GenieAnimator {
         if !hiding { hostLayer.opacity = 0 }
         CATransaction.commit()
 
-        // Alpha first so the real window doesn't flash, then the overlay takes its place.
+        // Hide the real window before the overlay is shown. The hide completion
+        // must not order it back; only the open completion does that.
         window.alphaValue = CGFloat(0)
-        panel.orderFrontRegardless()
         window.orderOut(nil)
+        panel.orderFrontRegardless()
+        // AppKit may flip the content layer when the panel is ordered in. Positions
+        // were computed with isFlipped == false, so put the layer back.
+        hostLayer.isGeometryFlipped = host.isFlipped
         overlay = panel
 
         generation += 1
@@ -232,9 +246,15 @@ final class GenieAnimator {
             )
             let strip = CALayer()
             strip.contents = image
+            // contentsRect is unit space (0...1), not points and not pixels.
+            // contentsScale is the image's pixels per point; .resize then fills the strip.
             strip.contentsScale = scale
             strip.contentsGravity = .resize
-            strip.contentsRect = CGRect(x: i / count, y: 0, width: 1 / count, height: 1)
+            strip.magnificationFilter = .linear
+            strip.minificationFilter = .linear
+            strip.masksToBounds = true
+            let unit = CGFloat(1) / count
+            strip.contentsRect = CGRect(x: i * unit, y: CGFloat(0), width: unit, height: CGFloat(1))
             strip.anchorPoint = CGPoint(x: 0.5, y: 0.5)
             let start = hiding ? src : dst
             let startHeight = hiding ? window.height : tab.height
@@ -258,8 +278,8 @@ final class GenieAnimator {
         for strip in strips {
             guard let index = strip.name.flatMap(Int.init) else { continue }
             let i = CGFloat(index)
-            // 0 = left edge (far from the tab), 1 = right edge (nearest).
-            let proximity = last > 0 ? i / last : CGFloat(1)
+            // Strips nearest the tab (its side of the window) start first.
+            let proximity = Self.proximity(index: i, last: last, window: window, tab: tab, stripWidth: stripWidth)
             let delay = CFTimeInterval(1 - proximity) * Self.stagger
             let stripDuration = fast + CFTimeInterval(1 - proximity) * (slow - fast)
             let src = CGPoint(
@@ -360,44 +380,37 @@ final class GenieAnimator {
         let scale: CGFloat
     }
 
-    /// Upright snapshot of the window, including the title bar when the frame view will draw.
-    private static func capture(_ window: NSWindow) -> Shot? {
-        guard let view = window.contentView?.superview ?? window.contentView else { return nil }
-        window.displayIfNeeded()
-        view.layoutSubtreeIfNeeded()
-        let scale = max(window.backingScaleFactor, CGFloat(1))
-        if let image = render(view, scale: scale) {
-            return Shot(image: image, scale: scale)
-        }
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        guard let image = rep.cgImage else { return nil }
-        let fitted = view.bounds.width > 1 ? CGFloat(image.width) / view.bounds.width : scale
-        return Shot(image: image, scale: max(fitted, CGFloat(1)))
+    /// 1 when this strip is the one closest to the tab, 0 when it is the far edge.
+    private static func proximity(index i: CGFloat, last: CGFloat, window: CGRect, tab: CGRect, stripWidth: CGFloat) -> CGFloat {
+        guard last > 0 else { return CGFloat(1) }
+        let leftX = window.minX + CGFloat(0.5) * stripWidth
+        let rightX = window.minX + (last + CGFloat(0.5)) * stripWidth
+        let nearerRight = (rightX - tab.midX).magnitude <= (leftX - tab.midX).magnitude
+        return nearerRight ? (i / last) : ((last - i) / last)
     }
 
-    /// Layer tree into an upright CGImage (row 0 is the top of the window).
-    private static func render(_ view: NSView, scale: CGFloat) -> CGImage? {
-        guard let layer = view.layer else { return nil }
+    /// Snapshot of the window's frame view. `cgImage` is read only after `cacheDisplay`.
+    private static func capture(_ window: NSWindow) -> Shot? {
+        window.displayIfNeeded()
+        let frameView = window.contentView?.superview ?? window.contentView
+        if let shot = snapshot(frameView, window: window) { return shot }
+        if let content = window.contentView, content !== frameView {
+            return snapshot(content, window: window)
+        }
+        return nil
+    }
+
+    private static func snapshot(_ view: NSView?, window: NSWindow) -> Shot? {
+        guard let view else { return nil }
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
         let bounds = view.bounds
-        let width = Int(ceil(bounds.width * scale))
-        let height = Int(ceil(bounds.height * scale))
-        guard width > 0, height > 0 else { return nil }
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        // Points into a pixel buffer, flipped so row 0 of the CGImage is the top of the view.
-        context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: 0, y: bounds.height)
-        context.scaleBy(x: CGFloat(1), y: CGFloat(-1))
-        layer.render(in: context)
-        return context.makeImage()
+        guard bounds.width > 1, bounds.height > 1 else { return nil }
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        view.cacheDisplay(in: bounds, to: rep)
+        guard let image = rep.cgImage, image.width > 0, image.height > 0 else { return nil }
+        let scale = max(window.backingScaleFactor, CGFloat(1))
+        return Shot(image: image, scale: scale)
     }
 
     /// CALayer treats a CGImage's first scanline as the bottom. Flip so the window is upright.
@@ -421,13 +434,47 @@ final class GenieAnimator {
         return context.makeImage() ?? image
     }
 
-    /// Borderless overlay: view origin matches the window's screen origin, y up.
-    private static func local(_ screenRect: NSRect, in overlay: NSRect) -> CGRect {
-        CGRect(
-            x: screenRect.minX - overlay.minX,
-            y: screenRect.minY - overlay.minY,
-            width: screenRect.width,
-            height: screenRect.height
-        )
+    /// Screen coords (origin bottom-left) into the overlay view.
+    /// Subtracts the overlay window's frame origin. A flipped view measures y from the top.
+    private static func local(_ screenRect: NSRect, host: NSView, overlayFrame: NSRect) -> CGRect {
+        if let window = host.window {
+            let inWindow = window.convertFromScreen(screenRect)
+            return host.convert(inWindow, from: nil)
+        }
+        let x = screenRect.minX - overlayFrame.minX
+        let y = host.isFlipped
+            ? overlayFrame.maxY - screenRect.maxY
+            : screenRect.minY - overlayFrame.minY
+        return CGRect(x: x, y: y, width: screenRect.width, height: screenRect.height)
     }
+
+    /// Keep the tab on the same side of the window in the view as it is on screen.
+    /// A flipped or unshifted overlay would otherwise aim the funnel the wrong way.
+    private static func aligned(
+        _ window: CGRect,
+        _ tab: CGRect,
+        screenWindow: NSRect,
+        screenTab: NSRect,
+        in host: NSView
+    ) -> (CGRect, CGRect) {
+        var window = window
+        var tab = tab
+        let bounds = host.bounds
+        let screenTabRight = screenTab.midX >= screenWindow.midX
+        if screenTabRight != (tab.midX >= window.midX), bounds.width > 1 {
+            window = CGRect(x: bounds.width - window.maxX, y: window.minY, width: window.width, height: window.height)
+            tab = CGRect(x: bounds.width - tab.maxX, y: tab.minY, width: tab.width, height: tab.height)
+        }
+        let screenWindowAbove = screenWindow.midY >= screenTab.midY
+        if screenWindowAbove != (window.midY >= tab.midY), bounds.height > 1 {
+            window = CGRect(x: window.minX, y: bounds.height - window.maxY, width: window.width, height: window.height)
+            tab = CGRect(x: tab.minX, y: bounds.height - tab.maxY, width: tab.width, height: tab.height)
+        }
+        return (window, tab)
+    }
+}
+
+/// Overlay content. Not flipped, so y increases the same way screen coordinates do.
+private final class GenieSurface: NSView {
+    override var isFlipped: Bool { false }
 }
