@@ -79,10 +79,13 @@ struct ContentView: View {
         IconButton(symbol: "gearshape.fill", theme: theme, help: "Settings") { AppDelegate.shared?.showSettings() }
     }
 
-    /// Sound + Settings stay at the bottom left. Adding a task is a row in the list.
-    /// When the list fills the window they sit on a footer so they don't cover the last row.
+    /// Round tomato "+" with Sound + Settings as small icons. Adapts to the space:
+    /// with room below the list the button floats in the corner; when the list fills the window
+    /// it shrinks into a tomato "Add" pill on a footer bar, so it never sits on top of the last task.
     private var toolbar: some View {
-        Group {
+        let tomato = LinearGradient(colors: [Color(red: 0.96, green: 0.38, blue: 0.30), Color(red: 0.82, green: 0.22, blue: 0.17)],
+                                    startPoint: .top, endPoint: .bottom)
+        return Group {
             if listCrowded {
                 VStack(spacing: 0) {
                     hairline
@@ -90,6 +93,19 @@ struct ContentView: View {
                         soundButton
                         settingsButton
                         Spacer()
+                        Button { adding = true } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "plus").font(.system(size: 12, weight: .bold))
+                                Text("Add").font(.system(size: 13, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 28)
+                            .background(Capsule().fill(tomato))
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Add task")
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 44)
@@ -100,6 +116,19 @@ struct ContentView: View {
                     soundButton
                     settingsButton
                     Spacer()
+                    Button { adding = true } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(
+                                Circle().fill(tomato)
+                                    .shadow(color: Color(red: 0.6, green: 0.1, blue: 0.05).opacity(0.45), radius: 5, y: 2)
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add task")
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 14)

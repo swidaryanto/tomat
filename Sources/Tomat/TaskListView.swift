@@ -59,18 +59,14 @@ struct TaskListView: View {
             let open = timer.openTasks
             rows(open)
 
-            if !adding, open.isEmpty {
+            if adding {
+                addRow
+            } else if open.isEmpty {
                 Text("No tasks yet. Add one and give it a time box.")
                     .font(.system(size: 12))
                     .foregroundStyle(theme.inkDim)
                     .padding(.horizontal, ListMetrics.inner)
                     .frame(height: ListMetrics.rowHeight)
-            }
-
-            if adding {
-                addRow
-            } else {
-                AddTaskRow(theme: theme) { adding = true }
             }
 
             DashedLine(color: theme.inkDim.opacity(0.4))
@@ -113,40 +109,6 @@ struct TaskListView: View {
     private func rows(_ items: [TaskItem]) -> some View {
         VStack(spacing: 0) {
             ForEach(items) { TaskRow(item: $0, theme: theme) }
-        }
-    }
-
-    /// Muted row in the list, same height and corner as a task. Opens the existing new-task field.
-    private struct AddTaskRow: View {
-        let theme: Theme
-        let action: () -> Void
-        @State private var hovering = false
-
-        var body: some View {
-            Button(action: action) {
-                HStack(spacing: ListMetrics.gap) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.inkDim)
-                        .frame(width: ListMetrics.iconColumn)
-                    Text("Add task")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(theme.inkDim)
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, ListMetrics.inner)
-                .padding(.trailing, ListMetrics.inner)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: ListMetrics.rowHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(hovering ? theme.chip.opacity(0.5) : .clear)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Add task")
-            .onHover { hovering = $0 }
         }
     }
 
