@@ -8,38 +8,21 @@ enum SideTabVisibility {
     }
 }
 
-/// What the pill depicts. Overtime wins over the phase; a paused session keeps its colour and stops pulsing.
+/// What the pill depicts. Overtime wins over the phase; a paused session dims the digits and the line.
 enum SideTabKind: Equatable {
     case focusRunning, focusPaused
     case breakRunning, breakPaused
     case overtimeRunning, overtimePaused
 
-    var pulses: Bool {
+    /// Paused sessions draw the same marks, held dimmer. Matches the old paused-dot opacity.
+    var dimmed: Bool {
         switch self {
-        case .focusRunning, .breakRunning, .overtimeRunning: true
+        case .focusPaused, .breakPaused, .overtimePaused: true
         default: false
         }
     }
 
-    /// Paused is the same dot, held still and dimmer.
-    var dimmed: Bool { !pulses }
-
-    /// Seconds per pulse. Overtime is quicker; a paused session does not pulse.
-    var pulseSeconds: Double {
-        switch self {
-        case .overtimeRunning: 0.5
-        case .focusRunning, .breakRunning: 1.15
-        default: 0
-        }
-    }
-
-    /// Breaks use the calm cream dot instead of the focus red.
-    var calmDot: Bool {
-        switch self {
-        case .breakRunning, .breakPaused: true
-        default: false
-        }
-    }
+    static let pausedOpacity = 0.45
 
     static func resolve(phase: Phase, running: Bool, overtime: Bool) -> SideTabKind {
         if overtime { return running ? .overtimeRunning : .overtimePaused }
@@ -47,6 +30,23 @@ enum SideTabKind: Equatable {
         case .focus: return running ? .focusRunning : .focusPaused
         case .shortBreak, .longBreak: return running ? .breakRunning : .breakPaused
         }
+    }
+}
+
+/// Cream line under the digits. Full at the start of a session, gone once time is up.
+enum SideTabProgress {
+    static let fullWidth: CGFloat = 18
+    static let thickness: CGFloat = 2
+
+    /// 1 when the session has just started, 0 when it is over. Overtime draws nothing.
+    static func fraction(remaining: TimeInterval, duration: TimeInterval, isOvertime: Bool) -> Double {
+        guard !isOvertime, duration > 0, remaining.isFinite, duration.isFinite else { return 0 }
+        return min(1, max(0, remaining / duration))
+    }
+
+    static func width(fraction: Double) -> CGFloat {
+        guard fraction.isFinite else { return 0 }
+        return CGFloat(min(1, max(0, fraction))) * fullWidth
     }
 }
 
@@ -285,10 +285,9 @@ final class SideTabRootView: NSView {
     }
 }
 
-/// Midnight edge tab: cream digits, a glowing dot, round on the left only. Colours stay fixed.
+/// Midnight edge tab: cream digits and a shrinking line, round on the left only. Colours stay fixed.
 struct SideTabView: View {
     @Environment(PomodoroTimer.self) private var timer
-    @State private var pulse = false
 
     private var kind: SideTabKind {
         SideTabKind.resolve(phase: timer.phase, running: timer.isRunning, overtime: timer.isOvertime)
@@ -296,6 +295,11 @@ struct SideTabView: View {
 
     private var readout: SideTabClock.Readout {
         SideTabClock.readout(remaining: timer.remaining, overtime: timer.overtime, isOvertime: timer.isOvertime)
+    }
+
+    /// Full at the start. The line is centered, so dropping the dot lifts the digits.
+    private var progress: Double {
+        SideTabProgress.fraction(remaining: timer.remaining, duration: timer.duration, isOvertime: timer.isOvertime)
     }
 
     var body: some View {
@@ -310,46 +314,29 @@ struct SideTabView: View {
             Text(readout.minutes)
             Text(readout.seconds)
                 .padding(.top, 1)
-            dot
+            progressLine
                 .padding(.top, 4)
         }
         .font(.system(size: 11, weight: .regular).monospacedDigit())
         .foregroundStyle(SideTabMidnight.digits)
+        .opacity(kind.dimmed ? SideTabKind.pausedOpacity : 1.0)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 4)
         .padding(.bottom, 4)
         .padding(.leading, 3)
         .background(shape.fill(SideTabMidnight.body))
         .overlay(shape.strokeBorder(SideTabMidnight.border, lineWidth: 1))
-        .onAppear { pulse = kind.pulses }
-        .onChange(of: kind) { _, new in pulse = new.pulses }
+        .animation(.easeOut(duration: 0.2), value: kind.dimmed)
     }
 
-    /// 7pt dot with a soft halo. Pulses while the session runs; overtime is brighter and faster.
-    private var dot: some View {
-        ZStack {
-            Circle()
-                .fill(dotColor.opacity(kind.dimmed ? 0.25 : 0.55))
-                .frame(width: 16, height: 16)
-                .blur(radius: kind == .overtimeRunning ? 5 : 3)
-                .scaleEffect(kind.pulses && pulse ? 1.4 : 1)
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-                .scaleEffect(kind.pulses && pulse ? 1.12 : 1)
-        }
-        .opacity(kind.dimmed ? 0.45 : 1)
-        .animation(
-            kind.pulses ? .easeInOut(duration: kind.pulseSeconds).repeatForever(autoreverses: true) : .easeOut(duration: 0.2),
-            value: pulse
-        )
-    }
-
-    private var dotColor: Color {
-        if kind.calmDot { return SideTabMidnight.digits.opacity(0.6) }
-        if case .overtimeRunning = kind { return SideTabMidnight.overtimeDot }
-        if case .overtimePaused = kind { return SideTabMidnight.overtimeDot }
-        return SideTabMidnight.dot
+    /// 2pt cream line, rounded caps, no track. Width is the time still left; overtime draws nothing.
+    private var progressLine: some View {
+        Capsule()
+            .fill(SideTabMidnight.line)
+            .frame(width: SideTabProgress.width(fraction: progress), height: SideTabProgress.thickness)
+            .frame(width: SideTabProgress.fullWidth, height: SideTabProgress.thickness, alignment: .center)
+            .opacity(progress > 0 ? 1.0 : 0.0)
+            .animation(.linear(duration: 0.25), value: progress)
     }
 }
 
@@ -358,7 +345,6 @@ private enum SideTabMidnight {
     static let body = Color(red: 24.0 / 255, green: 24.0 / 255, blue: 24.0 / 255)       // #181818
     static let border = Color(red: 60.0 / 255, green: 60.0 / 255, blue: 60.0 / 255)     // #3C3C3C
     static let digits = Color(red: 245.0 / 255, green: 228.0 / 255, blue: 186.0 / 255)  // #F5E4BA
-    static let dot = Color(red: 219.0 / 255, green: 36.0 / 255, blue: 31.0 / 255)       // #DB241F
-    static let overtimeDot = Color(red: 1, green: 0.32, blue: 0.26)
+    static let line = digits.opacity(0.8)
     static let cornerRadius: CGFloat = 12
 }

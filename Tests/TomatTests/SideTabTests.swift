@@ -17,43 +17,59 @@ final class SideTabVisibilityTests: XCTestCase {
     }
 }
 
-/// Colour and motion of the pill. The panel reads this off the timer; the mapping itself is pure.
+/// Phase of the pill. The panel reads this off the timer; the mapping itself is pure.
 final class SideTabKindTests: XCTestCase {
-    func testFocusPulsesWhileRunningAndDimsWhenPaused() {
+    func testFocusDimsWhenPaused() {
         let running = SideTabKind.resolve(phase: .focus, running: true, overtime: false)
         let paused = SideTabKind.resolve(phase: .focus, running: false, overtime: false)
         XCTAssertEqual(running, .focusRunning)
-        XCTAssertTrue(running.pulses)
         XCTAssertFalse(running.dimmed)
         XCTAssertEqual(paused, .focusPaused)
-        XCTAssertFalse(paused.pulses)
         XCTAssertTrue(paused.dimmed)
+        XCTAssertEqual(SideTabKind.pausedOpacity, 0.45)
     }
 
     func testBreaksUseTheirOwnState() {
         XCTAssertEqual(SideTabKind.resolve(phase: .shortBreak, running: true, overtime: false), .breakRunning)
         XCTAssertEqual(SideTabKind.resolve(phase: .longBreak, running: false, overtime: false), .breakPaused)
-        XCTAssertTrue(SideTabKind.breakRunning.pulses)
+        XCTAssertFalse(SideTabKind.breakRunning.dimmed)
         XCTAssertTrue(SideTabKind.breakPaused.dimmed)
     }
 
     func testOvertimeWinsOverThePhase() {
         XCTAssertEqual(SideTabKind.resolve(phase: .focus, running: true, overtime: true), .overtimeRunning)
         XCTAssertEqual(SideTabKind.resolve(phase: .shortBreak, running: false, overtime: true), .overtimePaused)
-        XCTAssertTrue(SideTabKind.overtimeRunning.pulses)
+        XCTAssertFalse(SideTabKind.overtimeRunning.dimmed)
         XCTAssertTrue(SideTabKind.overtimePaused.dimmed)
     }
+}
 
-    func testOvertimePulsesFasterAndBreaksStayCalm() {
-        let focus = SideTabKind.resolve(phase: .focus, running: true, overtime: false)
-        let overtime = SideTabKind.resolve(phase: .focus, running: true, overtime: true)
-        XCTAssertLessThan(overtime.pulseSeconds, focus.pulseSeconds)
-        XCTAssertEqual(focus.pulseSeconds, 1.15)
-        XCTAssertEqual(SideTabKind.focusPaused.pulseSeconds, 0)
-        XCTAssertTrue(SideTabKind.breakRunning.calmDot)
-        XCTAssertTrue(SideTabKind.breakPaused.calmDot)
-        XCTAssertFalse(focus.calmDot)
-        XCTAssertFalse(overtime.calmDot)
+/// The line under the digits. Same cream mark for focus and breaks; nothing once time is up.
+final class SideTabProgressTests: XCTestCase {
+    func testFullAtTheStartAndShorterAsTimePasses() {
+        let full = SideTabProgress.fraction(remaining: TimeInterval(25 * 60), duration: TimeInterval(25 * 60), isOvertime: false)
+        let half = SideTabProgress.fraction(remaining: TimeInterval(12.5 * 60), duration: TimeInterval(25 * 60), isOvertime: false)
+        XCTAssertEqual(full, 1, accuracy: 0.0001)
+        XCTAssertEqual(half, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(SideTabProgress.width(fraction: full), CGFloat(18))
+        XCTAssertEqual(SideTabProgress.width(fraction: half), CGFloat(9))
+    }
+
+    func testEmptyWhenTheSessionEnds() {
+        XCTAssertEqual(SideTabProgress.fraction(remaining: 0, duration: TimeInterval(25 * 60), isOvertime: false), 0)
+        XCTAssertEqual(SideTabProgress.width(fraction: 0), CGFloat(0))
+    }
+
+    func testHiddenInOvertimeAndForAZeroDuration() {
+        XCTAssertEqual(SideTabProgress.fraction(remaining: 0, duration: TimeInterval(25 * 60), isOvertime: true), 0)
+        XCTAssertEqual(SideTabProgress.fraction(remaining: 10, duration: 0, isOvertime: false), 0)
+        XCTAssertEqual(SideTabProgress.fraction(remaining: .nan, duration: 60, isOvertime: false), 0)
+    }
+
+    func testClampsAFractionPastTheEnds() {
+        XCTAssertEqual(SideTabProgress.fraction(remaining: 90, duration: 60, isOvertime: false), 1)
+        XCTAssertEqual(SideTabProgress.width(fraction: 2), SideTabProgress.fullWidth)
+        XCTAssertEqual(SideTabProgress.width(fraction: .nan), CGFloat(0))
     }
 }
 
