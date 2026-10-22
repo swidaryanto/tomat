@@ -7,8 +7,12 @@ import Foundation
 enum WindowLayout: Equatable {
     case focus, tasks
 
-    /// Dev only: snapshots force a state instead of starting the real timer.
-    nonisolated(unsafe) static var forced: WindowLayout?
+    /// Snapshots and the side tab force a layout instead of following the timer.
+    /// Stored on `WindowState` so SwiftUI redraws when it changes.
+    static var forced: WindowLayout? {
+        get { WindowState.shared.forcedLayout }
+        set { WindowState.shared.forcedLayout = newValue }
+    }
 
     static var current: WindowLayout { forced ?? (PomodoroTimer.shared.isFocusing ? .focus : .tasks) }
 }

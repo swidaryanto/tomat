@@ -18,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var miniSuppressed = false
     /// The user opened the window from the side tab, so the next tick must not hide it again.
     private var miniHeldOpen = false
+    /// Side-tab open is the full task list, not the floating mini strip, until that window hides.
+    private var presentingExpandedList = false
     private var appliedLook: (layout: WindowLayout, theme: String)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -93,16 +95,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.makeKeyAndOrderFront(nil)
     }
 
-    /// Side tab click: hide the device when it is on screen, otherwise bring it back.
+    /// Side tab click: hide the device when it is on screen, otherwise open the full task list.
     func toggleMainFromSideTab() {
         guard mainWindow.isVisible else {
-            showMain()
+            showExpandedList()
             return
         }
         // A deliberate hide must not be undone by the mini-strip restore on the next tick.
+        // Hide first, then drop the forced list layout, so the window does not flash the mini strip.
         miniHeldOpen = false
         miniSuppressed = false
+        presentingExpandedList = false
         mainWindow.orderOut(nil)
+        WindowLayout.forced = nil
+    }
+
+    /// Clock, controls, and the TASKS list at the list window's size, not the floating mini strip.
+    private func showExpandedList() {
+        presentingExpandedList = true
+        miniHeldOpen = true
+        miniSuppressed = false
+        WindowLayout.forced = .tasks
+        applyLayout(animate: false)
+        mainWindow.level = .normal
+        mainWindow.alphaValue = 1
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
     }
 
     func showSettings() {
@@ -407,11 +425,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func refreshChrome() {
+        // Once that window is gone, focus mode and floating can apply again.
+        if presentingExpandedList && !mainWindow.isVisible {
+            presentingExpandedList = false
+            WindowLayout.forced = nil
+        }
         updateStatusButton()
         applyLayoutIfChanged() // focus mode: fold the list away while a focus session runs
 
         let float = Pref.string(Pref.floatOnTop)
-        mainWindow.level = (float == "always" || (float == "running" && timer.isRunning)) ? .floating : .normal
+        let floating = !presentingExpandedList && (float == "always" || (float == "running" && timer.isRunning))
+        mainWindow.level = floating ? .floating : .normal
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
         applyOpacity()
         // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
