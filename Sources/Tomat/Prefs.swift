@@ -32,6 +32,7 @@ enum Pref {
     static let miniStyle = "miniStyle"           // "device" | "minimal": the mini strip's look
     static let floatOpacity = "floatOpacity"     // 0.2–1: the window's opacity while it floats, until hovered
     static let tasks = "tasks"
+    static let dailyStats = "dailyStats"     // DailyFocus for the current calendar day
     static let focusSize = "focusWindowSize"    // "w,h" the user last gave the window while focusing
     static let listSize = "listWindowSize"      // "w,h" with the task list showing
 
@@ -56,4 +57,11 @@ enum Pref {
     static func bool(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
     static func double(_ key: String) -> Double { UserDefaults.standard.double(forKey: key) }
     static func string(_ key: String) -> String { UserDefaults.standard.string(forKey: key) ?? "" }
+}
+
+/// Smallest focus session or task time box. Shared by the −/+ keys, task time boxes,
+/// and the Settings steppers for focus, long break, and new tasks.
+enum DurationLimit {
+    static let minimumMinutes = 5
+    static var minimumSeconds: TimeInterval { TimeInterval(minimumMinutes * 60) }
 }

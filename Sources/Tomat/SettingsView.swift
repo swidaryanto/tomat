@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 /// A segmented switch between three short pages, and the page underneath.
@@ -86,6 +87,9 @@ private struct GeneralSection: View {
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.miniStyle) private var miniStyle = "device"
+    /// Bumped after a register/unregister so the toggle re-reads SMAppService.
+    @State private var launchAtLoginRevision = 0
+    @State private var launchAtLoginError: String?
 
     var body: some View {
         Section {
@@ -123,8 +127,47 @@ private struct GeneralSection: View {
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
             }
+            // SMAppService.mainApp (macOS 13+). Status is read from the service, not stored in Prefs.
+            Toggle(isOn: launchAtLogin) {
+                Label("Launch at login", systemImage: "power")
+                if let launchAtLoginError {
+                    Text(launchAtLoginError)
+                } else if launchAtLoginStatus == .requiresApproval {
+                    Text("Approve Tomat in System Settings → General → Login Items.")
+                }
+            }
         }
         .onChange(of: hotkey) { _, new in HotKeyCenter.shared.apply(HotkeyPreset(rawValue: new) ?? .off) }
+        .onAppear { launchAtLoginRevision += 1 }
+    }
+
+    /// Live registration status. `launchAtLoginRevision` is read so SwiftUI refreshes after we change it.
+    private var launchAtLoginStatus: SMAppService.Status {
+        _ = launchAtLoginRevision
+        return SMAppService.mainApp.status
+    }
+
+    private var launchAtLogin: Binding<Bool> {
+        Binding(
+            get: { launchAtLoginStatus == .enabled || launchAtLoginStatus == .requiresApproval },
+            set: { setLaunchAtLogin($0) }
+        )
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        let service = SMAppService.mainApp
+        do {
+            if enabled {
+                if service.status != .enabled { try service.register() }
+            } else if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            }
+            launchAtLoginError = nil
+        } catch {
+            let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            launchAtLoginError = message.isEmpty ? "Couldn't update the login item." : message
+        }
+        launchAtLoginRevision += 1
     }
 }
 
@@ -138,10 +181,10 @@ private struct TimerSection: View {
 
     var body: some View {
         Section("Timer") {
-            minutesStepper("Focus", systemImage: "timer", value: $focus, range: 5...120, step: 5)
+            minutesStepper("Focus", systemImage: "timer", value: $focus, range: DurationLimit.minimumMinutes...120, step: 5)
             minutesStepper("Short break", systemImage: "cup.and.saucer", value: $short, range: 1...30, step: 1)
-            minutesStepper("Long break", systemImage: "bed.double", value: $long, range: 5...60, step: 5)
-            minutesStepper("New task duration", systemImage: "plus.circle", value: $newTask, range: 5...180, step: 5)
+            minutesStepper("Long break", systemImage: "bed.double", value: $long, range: DurationLimit.minimumMinutes...60, step: 5)
+            minutesStepper("New task duration", systemImage: "plus.circle", value: $newTask, range: DurationLimit.minimumMinutes...180, step: 5)
             Toggle(isOn: $overtime) {
                 Label("Overtime", systemImage: "forward.end")
                 Text("Keep counting after zero instead of ending the session.")
