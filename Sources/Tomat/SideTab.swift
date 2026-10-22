@@ -285,7 +285,7 @@ struct SideTabView: View {
             dot
                 .padding(.top, 8)
         }
-        .font(.system(size: 13, weight: .bold).monospacedDigit())
+        .font(.system(size: 11, weight: .regular).monospacedDigit())
         .foregroundStyle(SideTabMidnight.digits)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(shape.fill(SideTabMidnight.body))
