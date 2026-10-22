@@ -190,6 +190,36 @@ final class SideTabChromeTests: XCTestCase {
     }
 }
 
+/// Play tucks a visible window into the tab. Side tab mode never installs the mini strip.
+final class SideTabGenieTests: XCTestCase {
+    func testReduceMotionOnlyFades() {
+        XCTAssertFalse(SideTabGenie.animatesFrame(reduceMotion: true))
+        XCTAssertTrue(SideTabGenie.animatesFrame(reduceMotion: false))
+    }
+
+    func testSideTabModeNeverUsesTheMiniStrip() {
+        XCTAssertFalse(SideTabGenie.allowsMiniStrip(sideTabMode: true))
+        XCTAssertTrue(SideTabGenie.allowsMiniStrip(sideTabMode: false))
+    }
+
+    func testPlayTucksAVisibleWindowButAnOpenedListStays() {
+        XCTAssertTrue(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: true, windowVisible: true, listHeldOpen: false))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: true, windowVisible: true, listHeldOpen: true))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: false, windowVisible: true, listHeldOpen: false))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: false, sessionActive: true, windowVisible: true, listHeldOpen: false))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: true, windowVisible: false, listHeldOpen: false))
+    }
+
+    func testGenieDuration() {
+        XCTAssertEqual(SideTabGenie.duration, 0.3, accuracy: 0.0001)
+    }
+}
+
 /// Docking math: flush to the right edge, centered by default, and the saved fraction survives a new screen.
 final class SideTabPlacementTests: XCTestCase {
     private let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)

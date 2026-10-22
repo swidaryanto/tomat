@@ -90,6 +90,22 @@ enum SideTabChrome {
     }
 }
 
+/// The main window flies into the edge tab instead of collapsing into the mini strip.
+enum SideTabGenie {
+    static let duration: TimeInterval = 0.3
+
+    /// Reduce Motion keeps the window where it is and only fades it.
+    static func animatesFrame(reduceMotion: Bool) -> Bool { !reduceMotion }
+
+    /// Side tab mode has no mini strip at all, so focus layout must not install that frame.
+    static func allowsMiniStrip(sideTabMode: Bool) -> Bool { !sideTabMode }
+
+    /// Play puts a visible window away. A list the user opened from the tab stays up.
+    static func tucksOnSession(sideTabMode: Bool, sessionActive: Bool, windowVisible: Bool, listHeldOpen: Bool) -> Bool {
+        sideTabMode && sessionActive && windowVisible && !listHeldOpen
+    }
+}
+
 /// Docked to the right edge of a screen. `fraction` is 0 at the top of the travel and 1 at the bottom.
 enum SideTabPlacement {
     static let width: CGFloat = 30
@@ -168,6 +184,14 @@ final class SideTabController {
     }
 
     var pointerInside: Bool { root.pointerInside }
+
+    /// Where the main window shrinks to. Placement math, so it is valid before the panel is shown.
+    func anchoredFrame() -> NSRect {
+        if let screen = dockScreen() {
+            return SideTabPlacement.frame(on: screen.visibleFrame, fraction: SideTabPlacement.storedFraction())
+        }
+        return panel.frame
+    }
 
     /// Same alpha the device window is using. Called whenever that opacity changes.
     func setOpacity(_ alpha: CGFloat, animated: Bool) {
