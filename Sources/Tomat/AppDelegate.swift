@@ -464,6 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// `layer.render(in:)` with one flip, same path as the genie snapshot. Not `cacheDisplay`.
+    /// The settings view is not flipped; a second flip (a flipped child, or flipping this bitmap again) turns it upside down.
     /// The settled capture keeps its image so the log can count content pixels after the frame watch stops.
     private func captureSettings(name: String, note: SettingsStepNote?) {
         guard let window = settingsWindow, let view = window.contentView else {

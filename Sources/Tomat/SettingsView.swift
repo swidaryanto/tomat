@@ -65,16 +65,14 @@ final class SettingsPageHost: NSHostingView<AnyView> {
     }
 }
 
-/// Clip whose top is y = 0, so a page parked at the top stays under the tabs while the window height animates.
-private final class FlippedClip: NSView {
-    override var isFlipped: Bool { true }
-}
-
 /// Three page hosts, built and measured once. Tab changes fade those hosts and the window frame together.
+/// The stage is not flipped. A flipped clip plus the snapshot's y-flip turned the self-test PNGs upside down.
 final class SettingsPager: NSView {
     let selection: SettingsSelection
     private let tabHost: NSHostingView<SettingsTabStrip>
-    private let stage = FlippedClip(frame: .zero)
+    private let stage = NSView(frame: .zero)
+    /// Tall as General. Its top stays under the tabs, so page frames do not move when the window height does.
+    private let shelf = NSView(frame: .zero)
     private var hosts: [SettingsView.Page: SettingsPageHost] = [:]
     private var pageHeights: [SettingsView.Page: CGFloat] = [:]
     private let topInset: CGFloat
@@ -99,6 +97,9 @@ final class SettingsPager: NSView {
         stage.autoresizesSubviews = false
         stage.layer?.masksToBounds = true
         stage.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        shelf.wantsLayer = true
+        shelf.autoresizesSubviews = false
+        stage.addSubview(shelf)
         tabHost.safeAreaRegions = []
         addSubview(tabHost)
         addSubview(stage)
@@ -131,7 +132,9 @@ final class SettingsPager: NSView {
         let stageHeight = max(0, tabY - 8)
         stage.frame = NSRect(x: 0, y: 0, width: width, height: stageHeight)
         contentTop = bounds.height - stage.frame.maxY
-        // Page frames are owned by the animation. Laying them out here would snap the slide.
+        let shelfHeight = max(pageHeights[.general] ?? 320, 1)
+        // Negative y when the window is the shorter Sounds page. The stage clips it. Hosts stay put.
+        shelf.frame = NSRect(x: 0, y: stageHeight - shelfHeight, width: width, height: shelfHeight)
     }
 
     override func viewDidMoveToWindow() {
@@ -154,7 +157,8 @@ final class SettingsPager: NSView {
     private var didWarm = false
 
     /// Draws every page once, while the window is up, so a later fade reveals pixels that already exist.
-    /// Screen updates are held so the hidden pages never flash on screen. Clicks do not build or measure.
+    /// Hidden pages stay at alpha 0. `displayIgnoringOpacity` still commits their layer trees.
+    /// Screen updates are held so nothing flashes. Clicks do not build, measure, or display these again.
     func warmPages() {
         guard !didWarm else { return }
         didWarm = true
@@ -162,11 +166,13 @@ final class SettingsPager: NSView {
         for candidate in SettingsView.Page.allCases {
             guard let host = hosts[candidate] else { continue }
             let show = candidate == page
-            host.alphaValue = 1
-            host.needsDisplay = true
+            host.alphaValue = show ? 1 : 0
             host.layoutSubtreeIfNeeded()
-            host.displayIfNeeded()
-            if !show { host.alphaValue = 0 }
+            if show {
+                host.displayIfNeeded()
+            } else {
+                host.displayIgnoringOpacity()
+            }
         }
     }
 
@@ -230,9 +236,11 @@ final class SettingsPager: NSView {
         // Drop a half-finished fade so a second click cannot leave the arriving page at alpha 0.
         incoming.layer?.removeAllAnimations()
         outgoing.layer?.removeAllAnimations()
-        let incomingBox = NSRect(x: travel * distance, y: 0, width: incoming.frame.width, height: incoming.frame.height)
-        let arrivedBox = NSRect(x: 0, y: 0, width: incoming.frame.width, height: incoming.frame.height)
-        let leavingBox = NSRect(x: -travel * distance, y: 0, width: outgoing.frame.width, height: outgoing.frame.height)
+        let incomingY = incoming.frame.origin.y
+        let outgoingY = outgoing.frame.origin.y
+        let incomingBox = NSRect(x: travel * distance, y: incomingY, width: incoming.frame.width, height: incoming.frame.height)
+        let arrivedBox = NSRect(x: 0, y: incomingY, width: incoming.frame.width, height: incoming.frame.height)
+        let leavingBox = NSRect(x: -travel * distance, y: outgoingY, width: outgoing.frame.width, height: outgoing.frame.height)
 
         // Commit the from-pose before the animation. Setting alpha 0 and animating it to 1 in one
         // uncommitted turn collapses both writes, and the page stays transparent.
@@ -248,8 +256,8 @@ final class SettingsPager: NSView {
             context.duration = duration
             context.timingFunction = SettingsPageMotion.timingFunction
             context.allowsImplicitAnimation = false
-            if !reduce, let window, let resized {
-                window.animator().setFrame(resized, display: true)
+            if !reduce, let window, let resized, abs(window.frame.height - resized.height) > 0.5 {
+                window.animator().setFrame(resized, display: false)
             }
             incoming.animator().alphaValue = 1
             incoming.animator().frame = arrivedBox
@@ -268,15 +276,19 @@ final class SettingsPager: NSView {
     }
 
     private func buildPages(timer: PomodoroTimer) {
+        // Images first, so the Themes host's first layout never builds a live clock.
+        ThemePreviewCache.prepare(timer: timer)
         let width: CGFloat = 480
         for candidate in SettingsView.Page.allCases {
             let host = SettingsPageHost(rootView: AnyView(SettingsPageContent(page: candidate).environment(timer)))
             host.safeAreaRegions = []
             host.autoresizingMask = []
             host.wantsLayer = true
+            // Alpha and window-resize passes must not redraw the page. SwiftUI still updates on a real change.
+            host.layerContentsRedrawPolicy = .onSetNeedsDisplay
             pageHeights[candidate] = measuredBodyHeight(host, width: width)
             hosts[candidate] = host
-            stage.addSubview(host)
+            shelf.addSubview(host)
         }
         applyPageFrames(width: width)
         for candidate in SettingsView.Page.allCases {
@@ -295,13 +307,14 @@ final class SettingsPager: NSView {
         return fitted.isFinite && fitted > 1 ? ceil(fitted) : 320
     }
 
-    /// Themes shows inside General's height and scrolls. Other pages use the height just measured.
+    /// Themes shows inside General's height and scrolls. Pages sit at the top of the shelf (higher y).
     private func applyPageFrames(width: CGFloat) {
         let general = pageHeights[.general] ?? 320
         for candidate in SettingsView.Page.allCases {
             guard let host = hosts[candidate] else { continue }
             let viewport = candidate == .themes ? general : (pageHeights[candidate] ?? general)
-            host.frame = NSRect(x: host.frame.origin.x, y: 0, width: width, height: viewport)
+            let y = max(0, general - viewport)
+            host.frame = NSRect(x: host.frame.origin.x, y: y, width: width, height: viewport)
         }
     }
 
@@ -645,6 +658,54 @@ private struct ChimeSection: View {
     }
 }
 
+/// One still image per theme, drawn when the settings window is created. The page shows these,
+/// not a live `DeviceView`, so opening Themes does not build the clocks again.
+private enum ThemePreviewCache {
+    static let renderWidth: CGFloat = 320
+    private static var images: [String: NSImage] = [:]
+
+    static func image(for theme: Theme) -> NSImage? { images[theme.id] }
+
+    static func prepare(timer: PomodoroTimer) {
+        guard images.isEmpty else { return }
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        for theme in Theme.all {
+            let content = DeviceView(theme: theme)
+                .environment(\.isThemePreview, true)
+                .environment(\.colorScheme, theme.isDark ? .dark : .light)
+                .environment(timer)
+                .frame(width: renderWidth)
+            if let image = render(content, scale: scale) {
+                images[theme.id] = image
+            }
+        }
+    }
+
+    private static func render<V: View>(_ content: V, scale: CGFloat) -> NSImage? {
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = scale
+        renderer.proposedSize = ProposedViewSize(width: renderWidth, height: nil)
+        if let image = renderer.nsImage, image.size.width > 1, image.size.height > 1 {
+            return image
+        }
+        let host = NSHostingView(rootView: content)
+        host.frame.size.width = renderWidth
+        host.sizingOptions = [.intrinsicContentSize]
+        host.layoutSubtreeIfNeeded()
+        let fitted = host.fittingSize
+        let height = fitted.height > 1 ? ceil(fitted.height) : 250
+        host.frame = NSRect(x: 0, y: 0, width: renderWidth, height: height)
+        host.sizingOptions = []
+        host.wantsLayer = true
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        host.displayIgnoringOpacity()
+        guard let cg = GenieAnimator.snapshotView(host, scale: scale) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: renderWidth, height: height))
+    }
+}
+
 /// Still, scaled-down previews of every theme ("12:30" + theme name); click to apply.
 private struct ThemeSettings: View {
     @AppStorage(Pref.theme) private var themeID = "midnight"
@@ -653,40 +714,55 @@ private struct ThemeSettings: View {
     private let previewSize = CGSize(width: 320, height: 250)
 
     var body: some View {
+        let themes = Theme.all
         ScrollView {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 18) {
-                ForEach(Theme.all) { theme in
-                    VStack(alignment: .leading, spacing: 8) {
-                        // Just the device on the window background; a ring marks the selected one.
-                        DeviceView(theme: theme)
-                            .environment(\.isThemePreview, true)
-                            .environment(\.colorScheme, theme.isDark ? .dark : .light)
-                            .frame(width: previewSize.width)
-                            .scaleEffect(scale)
-                            .frame(width: previewSize.width * scale, height: previewSize.height * scale)
-                            .padding(5)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Color.accentColor, lineWidth: 3)
-                                    .opacity(themeID == theme.id ? 1 : 0)
-                            )
-                            .allowsHitTesting(false)
-
-                        HStack(spacing: 6) {
-                            Text(theme.name).font(.system(size: 13, weight: .medium))
-                            Image(systemName: theme.isDark ? "moon.fill" : "sun.max")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+            VStack(spacing: 18) {
+                ForEach(Array(stride(from: 0, to: themes.count, by: 2)), id: \.self) { index in
+                    HStack(alignment: .top, spacing: 16) {
+                        cell(themes[index])
+                        if index + 1 < themes.count {
+                            cell(themes[index + 1])
+                        } else {
+                            Color.clear.frame(maxWidth: .infinity)
                         }
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        themeID = theme.id
                     }
                 }
             }
             .padding(20)
         }
+    }
+
+    /// The device is a cached image. The ring is the only thing that changes when the selection does.
+    private func cell(_ theme: Theme) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if let image = ThemePreviewCache.image(for: theme) {
+                    Image(nsImage: image)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: previewSize.width)
+            .scaleEffect(scale)
+            .frame(width: previewSize.width * scale, height: previewSize.height * scale)
+            .padding(5)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .opacity(themeID == theme.id ? 1 : 0)
+            )
+            .allowsHitTesting(false)
+
+            HStack(spacing: 6) {
+                Text(theme.name).font(.system(size: 13, weight: .medium))
+                Image(systemName: theme.isDark ? "moon.fill" : "sun.max")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { themeID = theme.id }
     }
 }
 
