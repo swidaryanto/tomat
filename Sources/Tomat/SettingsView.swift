@@ -1,3 +1,4 @@
+import AppKit
 import ServiceManagement
 import SwiftUI
 
@@ -10,8 +11,13 @@ struct SettingsView: View {
     }
 
     @State private var page: Page
+    /// Called when the user changes page, so the window can match that page's height.
+    var onPage: (Page) -> Void
 
-    init(page: Page = .general) { _page = State(initialValue: page) }
+    init(page: Page = .general, onPage: @escaping (Page) -> Void = { _ in }) {
+        _page = State(initialValue: page)
+        self.onPage = onPage
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,17 +27,30 @@ struct SettingsView: View {
                 .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
 
             switch page {
-            case .general: SettingsForm { GeneralSection(); TimerSection() }
-            case .sounds: SettingsForm { VolumeSection(); ChimeSection() }
-            case .themes: ThemeSettings()
+            case .general:
+                SettingsForm { GeneralSection(); TimerSection() }
+                    .fixedSize(horizontal: false, vertical: true)
+            case .sounds:
+                SettingsForm { VolumeSection(); ChimeSection() }
+                    .fixedSize(horizontal: false, vertical: true)
+            case .themes:
+                ThemeSettings()
             }
         }
-        // Height follows the main window (set by AppDelegate.showSettings); pages scroll if it's short.
-        .frame(width: 480)
-        .frame(minHeight: 392, maxHeight: .infinity)
+        .frame(width: 480, alignment: .top)
         // White in light mode, near-black in dark (like System Settings); the form cards sit on it in grey.
         .background(Color(nsColor: .controlBackgroundColor))
+        .onChange(of: page) { _, new in onPage(new) }
     }
+}
+
+/// "100%" in the body font. The old 34pt frame was narrower than this, so the percent wrapped.
+enum OpacityReadout {
+    static let sliderWidth: CGFloat = 168
+    static let width: CGFloat = {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        return ceil(("100%" as NSString).size(withAttributes: [.font: font]).width) + 6
+    }()
 }
 
 /// Tabs in a light track; the selected one fills with the accent color, like System Settings.
@@ -112,8 +131,11 @@ private struct GeneralSection: View {
                         get: { Pref.snappedFloatOpacity(floatOpacity) },
                         set: { floatOpacity = Pref.snappedFloatOpacity($0) }
                     ), in: 0.2...1, step: 0.4)
-                        .frame(width: 130)
-                    Text("\(Int((Pref.snappedFloatOpacity(floatOpacity) * 100).rounded()))%").monospacedDigit().frame(width: 34, alignment: .trailing)
+                        .frame(width: OpacityReadout.sliderWidth)
+                    Text("\(Int((Pref.snappedFloatOpacity(floatOpacity) * 100).rounded()))%")
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .frame(width: OpacityReadout.width, alignment: .trailing)
                 }
             } label: {
                 Label("Opacity while floating", systemImage: "circle.lefthalf.filled")

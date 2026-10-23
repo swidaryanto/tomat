@@ -382,8 +382,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func showSettings() {
         if settingsWindow == nil {
-            let controller = NSHostingController(rootView: SettingsView().environment(timer))
-            controller.sizingOptions = [] // height is set below to match the main window
+            let controller = NSHostingController(rootView: SettingsView(onPage: { page in
+                AppDelegate.shared?.fitSettingsWindow(to: page)
+            }).environment(timer))
+            controller.sizingOptions = [] // height comes from the form's fitting size, not the main window
             let window = NSWindow(contentViewController: controller)
             window.title = "Tomat Settings"
             window.styleMask = [.titled, .closable, .fullSizeContentView]
@@ -393,24 +395,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             window.toolbarStyle = .unifiedCompact
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 480, height: 392))
+            window.setContentSize(NSSize(width: 480, height: 480))
             window.center()
             settingsWindow = window
+            fitSettingsWindow(to: .general)
         }
-        matchMainWindowHeight()
         settingsWindow?.level = mainWindow.level // don't open behind a floating timer
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// Settings opens as tall as the timer window, keeping its top edge where it is.
-    private func matchMainWindowHeight() {
+    /// General and Sounds are fixed forms. The window frame is that page's fitting height
+    /// plus the title bar, which fullSizeContentView draws over. Themes scrolls inside the General height.
+    private func fitSettingsWindow(to page: SettingsView.Page) {
         guard let window = settingsWindow else { return }
+        let content = settingsContentHeight(page == .themes ? .general : page)
+        guard content > 1 else { return }
+        let titleBar = window.frame.height - window.contentLayoutRect.height
         var frame = window.frame
-        let height = max(mainWindow.frame.height, 392)
-        frame.origin.y = frame.maxY - height
+        let height = ceil(content + titleBar)
+        frame.origin.y += frame.size.height - height
         frame.size.height = height
-        window.setFrame(frame, display: true)
+        window.setFrame(frame, display: true, animate: window.isVisible)
+    }
+
+    /// Ideal height of one settings page at the form's width. Off-window, so the safe area is zero.
+    private func settingsContentHeight(_ page: SettingsView.Page) -> CGFloat {
+        let probe = NSHostingView(rootView: SettingsView(page: page).environment(timer))
+        probe.frame.size.width = 480
+        probe.layoutSubtreeIfNeeded()
+        return probe.fittingSize.height
     }
 
     private func makeMainWindow() -> NSWindow {
