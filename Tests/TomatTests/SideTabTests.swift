@@ -154,6 +154,30 @@ final class SideTabClockTests: XCTestCase {
     }
 }
 
+/// Saved opacities from the old 10% slider land on 20%, 60%, or 100%.
+final class FloatOpacityTests: XCTestCase {
+    func testStopsStayPut() {
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.2), 0.2)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.6), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(1), 1)
+    }
+
+    func testOldStepsSnapToTheNearestStop() {
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.3), 0.2)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.4), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.5), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.7), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.8), 1)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.9), 1)
+    }
+
+    func testOutOfRangeSnapsToAnEnd() {
+        XCTAssertEqual(Pref.snappedFloatOpacity(0), 0.2)
+        XCTAssertEqual(Pref.snappedFloatOpacity(1.4), 1)
+        XCTAssertEqual(Pref.snappedFloatOpacity(.nan), 0.6)
+    }
+}
+
 /// Hover matches the device window: faded only while floating and the pointer is outside.
 final class SideTabOpacityTests: XCTestCase {
     func testSolidOnHoverAndWhenNotFloating() {

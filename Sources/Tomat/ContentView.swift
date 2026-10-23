@@ -215,8 +215,11 @@ private struct WindowMenuItems: View {
         Button("Long Break") { timer.select(.longBreak) }
         Divider()
         if opacity {
-            Picker("Opacity", selection: $floatOpacity) {
-                ForEach([1.0, 0.8, 0.6, 0.4, 0.2], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
+            Picker("Opacity", selection: Binding(
+                get: { Pref.snappedFloatOpacity(floatOpacity) },
+                set: { floatOpacity = Pref.snappedFloatOpacity($0) }
+            )) {
+                ForEach(Pref.floatOpacityStops.reversed(), id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
             }
             .pickerStyle(.menu)
             .disabled(floatOnTop == "never") // only applies while the window floats

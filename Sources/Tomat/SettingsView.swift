@@ -108,10 +108,12 @@ private struct GeneralSection: View {
             }
             LabeledContent {
                 HStack(spacing: 8) {
-                    Slider(value: Binding(get: { floatOpacity }, set: { floatOpacity = ($0 * 10).rounded() / 10 }),
-                           in: 0.2...1, step: 0.1)
+                    Slider(value: Binding(
+                        get: { Pref.snappedFloatOpacity(floatOpacity) },
+                        set: { floatOpacity = Pref.snappedFloatOpacity($0) }
+                    ), in: 0.2...1, step: 0.4)
                         .frame(width: 130)
-                    Text("\(Int((floatOpacity * 100).rounded()))%").monospacedDigit().frame(width: 34, alignment: .trailing)
+                    Text("\(Int((Pref.snappedFloatOpacity(floatOpacity) * 100).rounded()))%").monospacedDigit().frame(width: 34, alignment: .trailing)
                 }
             } label: {
                 Label("Opacity while floating", systemImage: "circle.lefthalf.filled")

@@ -49,7 +49,9 @@ enum Pref {
         static func showsSideTab(_ style: String) -> Bool { style == sideTab }
     }
 
-    static let floatOpacity = "floatOpacity"     // 0.2–1: the window's opacity while it floats, until hovered
+    static let floatOpacity = "floatOpacity"     // 0.2, 0.6, or 1: opacity while floating, until hovered
+    /// The only opacities the slider allows. Older saved values snap to the nearest of these on read.
+    static let floatOpacityStops: [Double] = [0.2, 0.6, 1.0]
     static let tasks = "tasks"
     static let dailyStats = "dailyStats"     // DailyFocus for the current calendar day
     static let autoCompleteTasks = "autoCompleteTasks" // tick off the active task when its focus session ends
@@ -96,6 +98,26 @@ enum Pref {
     static func bool(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
     static func double(_ key: String) -> Double { UserDefaults.standard.double(forKey: key) }
     static func string(_ key: String) -> String { UserDefaults.standard.string(forKey: key) ?? "" }
+
+    /// Stored float opacity, snapped to 20%, 60%, or 100%. A tie lands on the higher stop.
+    static func floatOpacityValue(in defaults: UserDefaults = .standard) -> Double {
+        snappedFloatOpacity(defaults.double(forKey: floatOpacity))
+    }
+
+    static func snappedFloatOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.6 }
+        let percent = Int((value * 100).rounded())
+        var best = floatOpacityStops[1]
+        var bestDistance = Int.max
+        for stop in floatOpacityStops {
+            let distance = abs(Int((stop * 100).rounded()) - percent)
+            if distance < bestDistance || (distance == bestDistance && stop > best) {
+                best = stop
+                bestDistance = distance
+            }
+        }
+        return best
+    }
 }
 
 /// Smallest focus session or task time box. Shared by the −/+ keys, task time boxes,

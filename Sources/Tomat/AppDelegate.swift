@@ -811,7 +811,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The window fades only while its level is floating. The tab panel is always floating, so it follows
     /// `SideTabOpacity.opacityApplies` — the same float-on-top rule — even when side-tab mode holds the window at `.normal`.
     private func chromeOpacity(pointerInsideWindow: Bool) -> (window: CGFloat, tab: CGFloat) {
-        let pref = CGFloat(Pref.double(Pref.floatOpacity))
+        let pref = CGFloat(Pref.floatOpacityValue())
         let window = SideTabOpacity.alpha(
             floating: mainWindow.level == .floating,
             pointerInside: pointerInsideWindow,
