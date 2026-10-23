@@ -7,18 +7,27 @@ import UniformTypeIdentifiers
 ///
 /// One snapshot is sliced into vertical columns. A display link moves those
 /// columns, and a shape-layer mask cuts them to the smooth funnel so the edge
-/// is a vector curve rather than the columns' flat tops. The real window is
-/// ordered out before the overlay is shown, and it stays ordered out when a
-/// hide finishes.
+/// is a vector curve rather than the columns' flat tops. The overlay is ordered
+/// in and its first frame is drawn before the real window is ordered out, in
+/// the same turn. A hide leaves the real window ordered out.
 @MainActor
 final class GenieAnimator {
     /// Vertical columns. Travel is horizontal, toward the tab on the right edge.
     /// Fine enough that minification stays soft; the mask, not the column count, draws the edge.
     static let columnCount = 120
-    /// Hide accelerates into the tab, so it runs slightly longer than the open.
+    /// Short travel, both directions. A far window adds `farExtra` (never past ~0.6s).
+    /// Open uses the same length so it is the hide played backwards.
     static let hideDuration: CFTimeInterval = 0.5
-    static let showDuration: CFTimeInterval = 0.45
+    static let showDuration: CFTimeInterval = 0.5
+    /// Added across `shortTravel`...`farTravel`. 0.5s beside the tab, 0.6s from the far edge.
+    private static let farExtra: CFTimeInterval = 0.10
+    private static let shortTravel: CGFloat = 240
+    private static let farTravel: CGFloat = 1200
     static let crossfade: CFTimeInterval = 0.2
+    /// First portion of the tuck: the window stays put and the near edge necks toward the tab.
+    private static let phaseBendEnd: CGFloat = 0.40
+    /// How far the near edge may creep toward the tab during the bend, in points.
+    private static let maxCreep: CGFloat = 28
     /// How far each column sticks out past the curve, so the mask cuts the edge and the column's flat end never shows.
     private static let maskBleed: CGFloat = 8
     /// Pose at which the funnel starts dissolving into the real side tab. Last 6% only.
@@ -37,6 +46,9 @@ final class GenieAnimator {
     private var shadowShape: CAShapeLayer?
     /// Host of the columns and the shadow. Its opacity is the window/tab fade, so both scale together.
     private var hostLayer: CALayer?
+    /// Intact snapshot, shown only until the first display-link tick. Covers the handoff if the
+    /// column tree is not on the screen yet. Removed while the pose is still the window.
+    private var holdLayer: CALayer?
     /// Shared chrome opacity for this run. The window's alpha is 0 while we capture, so these are passed in.
     private var windowOpacity: CGFloat = 1
     private var tabOpacity: CGFloat = 1
@@ -60,6 +72,20 @@ final class GenieAnimator {
     private var running = false
     /// A hide that started the funnel, not a capture miss that only ordered the window out.
     private(set) var lastHidePlayed = false
+    /// Overlay first-frame time minus `orderOut`, in milliseconds. Negative means the overlay was drawn first.
+    /// NaN when this hide never reached that handoff.
+    private(set) var lastHideGapMs = Double.nan
+    /// Longest display-link gap in the run that just played, in milliseconds.
+    private(set) var lastMaxFrameMs: Double = 0
+    /// Window-center to tab-center distance for the run that just played, in points.
+    private(set) var lastTravelDistance: CGFloat = 0
+    /// Duration of the run that just played, in seconds (already scaled, including the slow-motion multiplier).
+    private(set) var lastRunDuration: CFTimeInterval = 0
+    /// `TOMAT_GENIE_SELFTEST` position tag. Mid-frames land in `/tmp/tomat-genie/<name>-t25.png` and the same for 50 and 75.
+    private var positionName: String?
+    private var savedQuarter = false
+    private var savedHalf = false
+    private var savedThreeQuarter = false
     private var onFinish: (() -> Void)?
     /// Frame dumps. Off when timing mode is on, so the bitmap copy cannot skew the clock.
     private let dumpFrames: Bool = {
@@ -99,6 +125,8 @@ final class GenieAnimator {
         // A stuck run used to return here and leave the window on screen.
         if running { cancel() }
         lastHidePlayed = false
+        lastHideGapMs = Double.nan
+        lastMaxFrameMs = 0
         guard let shot = Self.capture(window) else {
             if logs { Self.appendLog("hide capture failed\n") }
             window.alphaValue = CGFloat(0)
@@ -130,6 +158,7 @@ final class GenieAnimator {
         completion: @escaping () -> Void
     ) {
         guard !running else { return }
+        lastMaxFrameMs = 0
         window.displayIfNeeded()
         window.contentView?.layoutSubtreeIfNeeded()
         guard let shot = Self.capture(window) else {
@@ -240,8 +269,14 @@ final class GenieAnimator {
         self.hostLayer = hostLayer
         self.onFinish = completion
         self.running = true
-        let travel = hiding ? Self.hideDuration : Self.showDuration
+        let dx = tab.midX - window.frame.midX
+        let dy = tab.midY - window.frame.midY
+        let distance = (dx * dx + dy * dy).squareRoot()
+        lastTravelDistance = distance
+        let travel = Self.travelSeconds(hiding: hiding, distance: distance)
         runDuration = Self.seconds(reduceMotion ? Self.crossfade : travel)
+        lastRunDuration = runDuration
+        lastMaxFrameMs = 0
         seam = CGFloat(1) / max(shot.scale, CGFloat(1))
 
         CATransaction.begin()
@@ -292,6 +327,13 @@ final class GenieAnimator {
             shadow.shouldRasterize = false
             Self.suppressActions(shadow)
             hostLayer.addSublayer(shadow)
+            // Hide only. Pose 0 is the window, so this picture matches the columns. Open starts
+            // on the tab; a full-window hold there would flash the window at the start of the restore.
+            if hiding {
+                let hold = Self.imageLayer(shot.image, scale: shot.scale, rect: localWindow)
+                hostLayer.addSublayer(hold)
+                self.holdLayer = hold
+            }
             hostLayer.addSublayer(sheet)
             self.sheet = sheet
             self.outline = mask
@@ -300,25 +342,36 @@ final class GenieAnimator {
             for column in columns { sheet.addSublayer(column) }
             applyPose(hiding ? CGFloat(0) : CGFloat(1))
         }
-        // Captured before orderOut. An ordered-out window can lose its screen.
-        let dumpedWindow = window.frame
-        let dumpedScreen = (window.screen ?? NSScreen.main)?.frame ?? .zero
-        // The real window is gone before the overlay is ordered in, so the two never composite together.
-        window.alphaValue = CGFloat(0)
-        window.orderOut(nil)
-        panel.orderFrontRegardless()
         hostLayer.isGeometryFlipped = false
         CATransaction.commit()
-        // Layers, mask, and the snapshot image exist before the clock starts. One layout pass
-        // uploads them so the first ticks are not also the first render. Opacity is set again
-        // after that pass; the first tick does not move the pose.
+        // The first pose is already in the layer tree. Draw it into the overlay and put that
+        // window on screen before the real one leaves. Screen updates stay off until this turn
+        // ends, so the two changes land on the same refresh. An ordered-out window can lose its
+        // screen, so the self-test rects are read first.
+        let dumpedWindow = window.frame
+        let dumpedScreen = (window.screen ?? NSScreen.main)?.frame ?? .zero
+        window.disableScreenUpdatesUntilFlush()
+        panel.disableScreenUpdatesUntilFlush()
+        panel.alphaValue = CGFloat(1)
+        panel.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
         hostLayer.layoutIfNeeded()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let imageAmount: CGFloat = reduceMotion ? (hiding ? 1 : 0) : Self.tipFade(hiding ? 0 : 1)
+        let imageAmount: CGFloat = reduceMotion ? (hiding ? CGFloat(1) : CGFloat(0)) : Self.tipFade(hiding ? CGFloat(0) : CGFloat(1))
         applyChromeOpacity(imageAmount: imageAmount)
         CATransaction.commit()
+        host.needsDisplay = true
+        host.display()
+        panel.display()
+        CATransaction.flush()
+        let overlayShownAt = CACurrentMediaTime()
+        window.alphaValue = CGFloat(0)
+        window.orderOut(nil)
+        let windowHiddenAt = CACurrentMediaTime()
+        if hiding {
+            lastHideGapMs = (overlayShownAt - windowHiddenAt) * 1000
+        }
         CATransaction.flush()
 
         overlay = panel
@@ -341,6 +394,19 @@ final class GenieAnimator {
         if hiding { lastHidePlayed = true }
     }
 
+    /// Self-test: save hide frames at t = 0.25, 0.50, and 0.75 under this position name.
+    func beginPositionFrames(_ name: String) {
+        positionName = name
+        savedQuarter = false
+        savedHalf = false
+        savedThreeQuarter = false
+    }
+
+    /// Stop naming mid-frames. The next genie keeps the every-third-tick dump, if that dump is on.
+    func endPositionFrames() {
+        positionName = nil
+    }
+
     /// Self-test reads whether the last hide started the funnel, then clears the flag.
     func consumeHidePlayed() -> Bool {
         let played = lastHidePlayed
@@ -357,7 +423,8 @@ final class GenieAnimator {
         guard let startedAt else {
             self.startedAt = now
             self.previousStamp = now
-            if dumpFrames {
+            releaseHoldLayer()
+            if dumpFrames, positionName == nil {
                 let pose = crossfading ? (hiding ? CGFloat(1) : CGFloat(0)) : (hiding ? CGFloat(0) : CGFloat(1))
                 recordDump(dt: 0, raw: CGFloat(0), eased: CGFloat(0), pose: pose)
             }
@@ -384,8 +451,16 @@ final class GenieAnimator {
         if timingOnly {
             tickDts.append(dt)
         } else if dumpFrames {
-            let travel = crossfading ? pose : Self.slideAmount(u: 1, t: pose)
-            recordDump(dt: dt, raw: raw, eased: travel, pose: pose)
+            if positionName != nil {
+                capturePositionFrame(raw: raw)
+            } else {
+                let travel = crossfading ? pose : Self.easeInTravel(Self.segment(pose, from: Self.phaseBendEnd, to: CGFloat(1)))
+                recordDump(dt: dt, raw: raw, eased: travel, pose: pose)
+            }
+        }
+        if logs {
+            let ms = dt * 1000
+            if ms.isFinite, ms > lastMaxFrameMs { lastMaxFrameMs = ms }
         }
         if raw >= 1 { finish() }
     }
@@ -417,6 +492,11 @@ final class GenieAnimator {
         }
     }
 
+    private func releaseHoldLayer() {
+        holdLayer?.removeFromSuperlayer()
+        holdLayer = nil
+    }
+
     private func stopLink() {
         link?.invalidate()
         link = nil
@@ -427,6 +507,7 @@ final class GenieAnimator {
         overlay?.contentView?.layer?.sublayers = nil
         overlay = nil
         columns = []
+        releaseHoldLayer()
         fadeLayer = nil
         sheet = nil
         outline = nil
@@ -491,19 +572,43 @@ final class GenieAnimator {
         hostLayer?.opacity = Float(min(CGFloat(1), max(CGFloat(0), alpha)))
     }
 
-    /// Same curve the columns use, at a continuous `u` (0 is the far edge, 1 is the tab).
+    /// `u` is 0 at the far (left) edge and 1 on the side toward the tab.
+    /// `t` is 0 on the window and 1 inside the tab. Open plays the same curve backwards.
+    ///
+    /// Phase 1 (t = 0...0.40): x stays on the window, apart from a few points of creep at the
+    /// near edge. That edge necks down to the tab's height and bends toward the tab's y.
+    /// Phase 2: the shape streams into the tab. X travel is a strong ease-in. The near edge
+    /// leads a little, and the width is capped at the window's width so the funnel cannot
+    /// stretch across the gap. Vertical shear is capped so a row stays close to horizontal;
+    /// the whole shape translates to the tab's y instead of shearing into a diagonal.
     private func edge(u: CGFloat, t: CGFloat) -> Edge {
         let uu = min(CGFloat(1), max(CGFloat(0), u))
-        let srcX = windowRect.minX + uu * windowRect.width
-        let dstX = tabRect.minX + uu * tabRect.width
-        let midX = Self.lerp(srcX, dstX, Self.smoothstep(uu) * CGFloat(0.4))
-        let x = Self.mix(u: uu, t: t, from: srcX, mid: midX, to: dstX)
+        let tt = min(CGFloat(1), max(CGFloat(0), t))
+        let bend = Self.easeOutBend(Self.segment(tt, from: CGFloat(0), to: Self.phaseBendEnd))
+        let slide = Self.easeInTravel(Self.segment(tt, from: Self.phaseBendEnd, to: CGFloat(1)))
+        let neck = Self.neckCurve(uu)
 
-        let bend = Self.smoothstep(uu)
-        let midH = Self.lerp(windowRect.height, tabRect.height, bend)
-        let height = max(Self.mix(u: uu, t: t, from: windowRect.height, mid: midH, to: tabRect.height), CGFloat(0.5))
-        let midY = Self.lerp(windowRect.midY, tabRect.midY, bend)
-        let y = Self.mix(u: uu, t: t, from: windowRect.midY, mid: midY, to: tabRect.midY)
+        let farX = Self.lerp(windowRect.minX, tabRect.minX, slide)
+        let nearCreep = Self.directedCreep(from: windowRect.maxX, to: tabRect.maxX, amount: bend)
+        let nearStart = windowRect.maxX + nearCreep
+        var nearX = Self.lerp(nearStart, tabRect.maxX, Self.leadSlide(slide))
+        var leftX = farX
+        let minSpan = max(tabRect.width, CGFloat(1))
+        if nearX < leftX + minSpan { nearX = leftX + minSpan }
+        let maxWidth = max(windowRect.width, tabRect.width) + Self.maxCreep
+        if nearX - leftX > maxWidth { leftX = nearX - maxWidth }
+        let x = Self.lerp(leftX, nearX, uu)
+
+        let dstH = max(tabRect.height, CGFloat(0.5))
+        let phase1H = Self.lerp(windowRect.height, dstH, bend * neck)
+        let height = max(Self.lerp(phase1H, dstH, slide), CGFloat(0.5))
+
+        let travelY = Self.lerp(windowRect.midY, tabRect.midY, slide)
+        var offset = (tabRect.midY - windowRect.midY) * bend * neck
+        let shear = min(Self.skewLimit(windowHeight: windowRect.height), max(windowRect.width, CGFloat(1)) * CGFloat(0.22))
+        if offset > shear { offset = shear }
+        if offset < -shear { offset = -shear }
+        let y = travelY + offset * (CGFloat(1) - slide)
         return Edge(x: x, top: y + height / 2, bottom: y - height / 2)
     }
 
@@ -623,28 +728,43 @@ final class GenieAnimator {
         return 16
     }
 
-    /// Bend, then slide, with the two overlapping. `u` is 0 at the far (left) edge and 1 next to the tab.
-    /// Columns nearer the tab start and finish the slide sooner, so the far edge travels the path last.
-    private static func mix(u: CGFloat, t: CGFloat, from a: CGFloat, mid: CGFloat, to b: CGFloat) -> CGFloat {
-        if t <= 0 { return a }
-        if t >= 1 { return b }
-        let bent = lerp(a, mid, bendAmount(u: u, t: t))
-        return lerp(bent, b, slideAmount(u: u, t: t))
+    /// Flat on the far side of the window, then a neck into the edge that faces the tab.
+    private static func neckCurve(_ u: CGFloat) -> CGFloat {
+        let x = min(CGFloat(1), max(CGFloat(0), u))
+        let shifted = (x - CGFloat(0.35)) / CGFloat(0.65)
+        return smoothstep(shifted)
     }
 
-    /// Ease-out over roughly t = 0...0.45. The far edge lags a little so the bend pours toward the tab.
-    private static func bendAmount(u: CGFloat, t: CGFloat) -> CGFloat {
-        let distance = CGFloat(1) - min(CGFloat(1), max(CGFloat(0), u))
-        let start = distance * CGFloat(0.10)
-        return easeOutBend(segment(t, from: start, to: CGFloat(0.45)))
+    /// Points of motion from `src` toward `dst`, never more than `maxCreep`.
+    private static func directedCreep(from src: CGFloat, to dst: CGFloat, amount: CGFloat) -> CGFloat {
+        let delta = dst - src
+        if amount <= 0 || delta == 0 { return 0 }
+        let cap = min(abs(delta), maxCreep)
+        let sign: CGFloat = delta > 0 ? CGFloat(1) : CGFloat(-1)
+        return sign * cap * amount
     }
 
-    /// Ease-in over a window inside t = 0.3...1. Near the tab the window is earlier and shorter.
-    private static func slideAmount(u: CGFloat, t: CGFloat) -> CGFloat {
-        let distance = CGFloat(1) - min(CGFloat(1), max(CGFloat(0), u))
-        let start = CGFloat(0.30) + distance * CGFloat(0.12)
-        let end = CGFloat(0.82) + distance * CGFloat(0.18)
-        return easeInTravel(segment(t, from: start, to: end))
+    /// Near edge runs slightly ahead of `slide` and still finishes at 1 with it.
+    private static func leadSlide(_ slide: CGFloat) -> CGFloat {
+        if slide <= 0 { return 0 }
+        if slide >= 1 { return 1 }
+        return CGFloat(pow(Double(slide), 0.65))
+    }
+
+    /// Largest vertical shear across the window during the bend, in points.
+    private static func skewLimit(windowHeight: CGFloat) -> CGFloat {
+        let cap = windowHeight * CGFloat(0.35)
+        if cap < CGFloat(36) { return CGFloat(36) }
+        if cap > CGFloat(96) { return CGFloat(96) }
+        return cap
+    }
+
+    /// 0.5s when the window is already near the tab, up to 0.6s from the far side of the screen.
+    private static func travelSeconds(hiding: Bool, distance: CGFloat) -> CFTimeInterval {
+        let span = farTravel - shortTravel
+        let t = span > CGFloat(1) ? min(CGFloat(1), max(CGFloat(0), (distance - shortTravel) / span)) : CGFloat(0)
+        let base = hiding ? hideDuration : showDuration
+        return base + farExtra * CFTimeInterval(t)
     }
 
     private static func segment(_ t: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
@@ -669,9 +789,10 @@ final class GenieAnimator {
         unitBezier(x, x1: 0.16, y1: 1, x2: 0.3, y2: 1)
     }
 
-    /// Slide into the tab: slow, then it accelerates. cubic-bezier(0.55, 0, 0.85, 0.35).
+    /// Slide into the tab: slow, then it rushes. Stronger ease-in than a plain ease.
+    /// cubic-bezier(0.7, 0, 0.9, 0.3).
     private static func easeInTravel(_ x: CGFloat) -> CGFloat {
-        unitBezier(x, x1: 0.55, y1: 0, x2: 0.85, y2: 0.35)
+        unitBezier(x, x1: 0.7, y1: 0, x2: 0.9, y2: 0.3)
     }
 
     private static func unitBezier(_ x: CGFloat, x1: CGFloat, y1: CGFloat, x2: CGFloat, y2: CGFloat) -> CGFloat {
@@ -841,13 +962,33 @@ final class GenieAnimator {
         return context.makeImage()
     }
 
+    /// The window ∪ the tab, plus shadow room, clipped to the displays that contain them.
+    /// Not the whole screen: a full-screen panel is slow to back, so the first frames after
+    /// `orderOut` used to be empty, and the mask then spanned that entire rect.
     private static func screenBounds(window: NSWindow, tab: NSRect) -> NSRect {
-        let screen = (window.screen ?? NSScreen.main)?.frame ?? window.frame
-        var bounds = Self.usable(screen) ? screen : .zero
-        if Self.usable(window.frame) { bounds = bounds.union(window.frame) }
-        if Self.usable(tab) { bounds = bounds.union(tab) }
+        let windowScreen = (window.screen ?? NSScreen.main)?.frame ?? window.frame
+        let base: NSRect
+        if Self.usable(window.frame) {
+            base = Self.usable(tab) ? window.frame.union(tab) : window.frame
+        } else if Self.usable(tab) {
+            base = tab
+        } else {
+            return Self.usable(windowScreen) ? windowScreen : window.frame
+        }
+        var bounds = base.insetBy(dx: -shadowPad, dy: -shadowPad)
+        var clip = CGRect.null
+        for screen in NSScreen.screens {
+            let frame = screen.frame
+            guard Self.usable(frame), frame.intersects(base) else { continue }
+            clip = clip.isNull ? frame : clip.union(frame)
+        }
+        if !Self.usable(clip), Self.usable(windowScreen) { clip = windowScreen }
+        if Self.usable(clip) {
+            let cropped = bounds.intersection(clip)
+            if Self.usable(cropped) { bounds = cropped }
+        }
         if Self.usable(bounds) { return bounds }
-        return Self.usable(screen) ? screen : window.frame
+        return Self.usable(windowScreen) ? windowScreen : window.frame
     }
 
     /// A non-finite frame (a bad theme measure) must not become the overlay's size.
@@ -907,10 +1048,27 @@ final class GenieAnimator {
             dumpTick, dt, Double(raw), Double(eased), Double(pose)
         ))
         guard dumpTick % 3 == 0 else { return }
-        renderOverlay(index: dumpTick / 3)
+        renderOverlay(named: "\(dumpLabel)-\(String(format: "%03d", dumpTick / 3)).png")
     }
 
-    private func renderOverlay(index: Int) {
+    /// One PNG when hide time crosses 0.25, 0.50, and 0.75. Encoding stays off this callback.
+    private func capturePositionFrame(raw: CGFloat) {
+        guard let positionName else { return }
+        if !savedQuarter, raw >= CGFloat(0.25) {
+            savedQuarter = true
+            renderOverlay(named: "\(positionName)-t25.png")
+        }
+        if !savedHalf, raw >= CGFloat(0.50) {
+            savedHalf = true
+            renderOverlay(named: "\(positionName)-t50.png")
+        }
+        if !savedThreeQuarter, raw >= CGFloat(0.75) {
+            savedThreeQuarter = true
+            renderOverlay(named: "\(positionName)-t75.png")
+        }
+    }
+
+    private func renderOverlay(named name: String) {
         guard let host = overlay?.contentView, let layer = host.layer else {
             Self.appendLog("tick \(dumpTick) render skipped: no layer\n")
             return
@@ -942,7 +1100,6 @@ final class GenieAnimator {
             Self.appendLog("tick \(dumpTick) render skipped: no image\n")
             return
         }
-        let name = "\(dumpLabel)-\(String(format: "%03d", index)).png"
         writePNG(image, name: name)
     }
 

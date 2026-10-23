@@ -35,9 +35,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Window opacity the in-flight open genie is heading toward. The handoff uses this, not a solid 1.
     private var genieWindowOpacity: CGFloat = 1
     /// `TOMAT_GENIE_SELFTEST=1` records frames. `TOMAT_GENIE_TIMING=1` records frame gaps only.
-    /// Either one plays hide, then open, then quits. Nil in normal launches.
+    /// Either one places the window left, center, and right, hides into the tab, then quits.
+    /// Nil in normal launches.
     private enum GenieSelfTest { case hideThenOpen, quitAfterOpen }
     private var genieSelfTest: GenieSelfTest?
+    /// Self-test forces the warp even when Reduce Motion is on, so the mid-frames show the funnel.
+    private var genieReduceMotionOverride: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
@@ -215,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         updateMiniState()
         sideTab?.sync(sessionActive: timer.isActive)
         suspendFrameAutosave()
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceMotion = genieReduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         genieAnimator.hide(
             window: mainWindow,
             into: sideTabFrame(),
@@ -254,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         updateMiniState()
         sideTab?.sync(sessionActive: timer.isActive)
         // Ordered in at alpha 0 so layout and the snapshot see the real list frame,
-        // without a visible window. The animator orders it out again before the overlay.
+        // without a visible window. The animator draws the overlay, then orders this window out.
         withoutAnimation {
             self.mainWindow.alphaValue = CGFloat(0)
             self.suspendFrameAutosave()
@@ -327,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// `TOMAT_GENIE_ALLTHEMES=1`: press each theme's play control, log the genie, then quit.
-    /// Otherwise `TOMAT_GENIE_SELFTEST=1` or `TOMAT_GENIE_TIMING=1` plays one hide and one open.
+    /// Otherwise `TOMAT_GENIE_SELFTEST=1` or `TOMAT_GENIE_TIMING=1` hides from the left, center, and right.
     /// Compiled in every build. Does nothing otherwise.
     private func scheduleGenieSelfTestIfRequested() {
         if ProcessInfo.processInfo.environment["TOMAT_GENIE_ALLTHEMES"] == "1" {
@@ -352,30 +355,142 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             ])
         }
         forceSideTabInMemory()
-        genieSelfTest = .hideThenOpen
-        // Show the list while the session is still idle, so refreshChrome does not tuck first.
+        // Drive each hide here. hideThenOpen would schedule a second open and quit early.
+        genieSelfTest = nil
+        genieReduceMotionOverride = false
         let tasksLayout: WindowLayout? = .tasks
         if WindowLayout.forced != tasksLayout { WindowLayout.forced = .tasks }
+        var lines: [String] = []
+        for name in ["left", "center", "right"] {
+            lines.append(runGeniePosition(name))
+        }
+        genieAnimator.endPositionFrames()
+        lines.append(runGenieOpenMirror())
+        genieReduceMotionOverride = nil
+        let text = lines.joined(separator: "\n") + "\n"
+        GenieAnimator.noteSelfTest(text)
+        let root = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try? Data(text.utf8).write(to: root.appendingPathComponent("positions.txt"))
+        // Putting the name back loads the user's frame. Quitting with the name cleared
+        // would save the test position over it.
+        if mainWindow.frameAutosaveName != "TomatMain" {
+            mainWindow.setFrameAutosaveName("TomatMain")
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// Place the window, press start, and wait out the hide. One summary line.
+    private func runGeniePosition(_ name: String) -> String {
+        settleGenieForNextTheme()
+        applyLayout(animate: false)
+        let screen = mainWindow.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? mainWindow.frame
+        let frame = Self.genieTestFrame(name, size: mainWindow.frame.size, visible: visible)
+        suspendFrameAutosave()
         mainWindow.level = .normal
         mainWindow.alphaValue = CGFloat(1)
+        mainWindow.setFrame(frame, display: true, animate: false)
         NSApp.activate(ignoringOtherApps: true)
         mainWindow.makeKeyAndOrderFront(nil)
-        applyLayout(animate: false)
         mainWindow.contentView?.layoutSubtreeIfNeeded()
-        // Let SwiftUI paint the tasks before the snapshot. The session stays idle during this.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         mainWindow.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        // A chrome pass during that wait can put the saved origin back. The genie must start here.
+        mainWindow.setFrame(frame, display: true, animate: false)
+        mainWindow.alphaValue = CGFloat(1)
+        mainWindow.displayIfNeeded()
+        genieAnimator.beginPositionFrames(name)
+        timer.pinIdleDuration(minutes: 5)
         timer.start()
-        if geniePhase == .idle, genieSelfTest == .hideThenOpen { tuckIntoSideTab() }
-        // A capture failure finishes the hide before tuckIntoSideTab returns. That path
-        // already scheduled the open. Only bail out when the hide never started.
-        if geniePhase != .tucking && genieSelfTest != .quitAfterOpen {
-            genieSelfTest = nil
-            GenieAnimator.noteSelfTest("self-test: hide did not start\n")
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { NSApp.terminate(nil) }
-            }
+        if geniePhase == .idle { tuckIntoSideTab() }
+        let deadline = Date().addingTimeInterval(2.5)
+        while geniePhase != .idle && Date() < deadline {
+            _ = RunLoop.main.run(mode: .common, before: Date().addingTimeInterval(0.05))
         }
+        return Self.geniePositionLine(
+            name: name,
+            gapMs: genieAnimator.lastHideGapMs,
+            maxDtMs: genieAnimator.lastMaxFrameMs,
+            distance: genieAnimator.lastTravelDistance,
+            duration: genieAnimator.lastRunDuration
+        )
+    }
+
+    /// Open from the left edge so the reverse curve actually runs. Does not write the autosaved frame.
+    private func runGenieOpenMirror() -> String {
+        timer.reset()
+        miniSuppressed = false
+        presentingExpandedList = false
+        miniHeldOpen = false
+        genieAnimator.endPositionFrames()
+        let screen = mainWindow.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? mainWindow.frame
+        let frame = Self.genieTestFrame("left", size: mainWindow.frame.size, visible: visible)
+        suspendFrameAutosave()
+        mainWindow.setFrame(frame, display: false, animate: false)
+        mainWindow.alphaValue = CGFloat(0)
+        mainWindow.orderFront(nil)
+        mainWindow.alphaValue = CGFloat(0)
+        mainWindow.contentView?.layoutSubtreeIfNeeded()
+        mainWindow.displayIfNeeded()
+        mainWindow.alphaValue = CGFloat(0)
+        var opened = false
+        genieAnimator.show(
+            window: mainWindow,
+            from: sideTabFrame(),
+            reduceMotion: false,
+            windowOpacity: CGFloat(1),
+            tabOpacity: CGFloat(1)
+        ) {
+            opened = true
+        }
+        let deadline = Date().addingTimeInterval(2.5)
+        while !opened && Date() < deadline {
+            _ = RunLoop.main.run(mode: .common, before: Date().addingTimeInterval(0.05))
+        }
+        if mainWindow.isVisible {
+            mainWindow.alphaValue = CGFloat(0)
+            mainWindow.orderOut(nil)
+        }
+        let maxText = String(format: "%.3f", genieAnimator.lastMaxFrameMs)
+        let state = opened ? "ran" : "skipped"
+        return "open-left maxDtMs=\(maxText) open=\(state)"
+    }
+
+    /// `left` is the far edge, `right` sits just clear of the side tab. All three sit above center
+    /// so the tab (mid-screen) is not on the window's horizontal midline.
+    private static func genieTestFrame(_ name: String, size: NSSize, visible: NSRect) -> NSRect {
+        let margin = CGFloat(8)
+        let width = min(size.width, max(visible.width, CGFloat(1)))
+        let height = min(size.height, max(visible.height, CGFloat(1)))
+        var y = visible.minY + (visible.height - height) * CGFloat(0.72)
+        if y < visible.minY { y = visible.minY }
+        if y + height > visible.maxY { y = max(visible.minY, visible.maxY - height) }
+        let x: CGFloat
+        if name == "left" {
+            x = visible.minX + margin
+        } else if name == "right" {
+            x = visible.maxX - width - CGFloat(30) - margin
+        } else {
+            x = visible.midX - width / CGFloat(2)
+        }
+        let clampedX = min(max(x, visible.minX), max(visible.minX, visible.maxX - width))
+        return NSRect(x: clampedX, y: y, width: width, height: height)
+    }
+
+    private static func geniePositionLine(name: String, gapMs: Double, maxDtMs: Double, distance: CGFloat, duration: CFTimeInterval) -> String {
+        let gapText: String
+        if gapMs.isFinite {
+            gapText = String(format: "gapMs=%.3f", gapMs)
+        } else {
+            gapText = "gapMs=none"
+        }
+        let maxText = String(format: "%.3f", maxDtMs.isFinite ? maxDtMs : 0)
+        let distanceText = String(format: "%.0f", Double(distance))
+        let durationText = String(format: "%.3f", duration)
+        let verdict = gapMs.isFinite && gapMs <= 0 ? "gap=ok" : "gap=late"
+        return "\(name) \(gapText) maxDtMs=\(maxText) distance=\(distanceText) duration=\(durationText) \(verdict)"
     }
 
     /// One line per theme in `/tmp/tomat-genie/summary.txt`. Does not write the user's theme or tasks.
