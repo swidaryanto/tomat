@@ -519,26 +519,29 @@ private struct ScreenContent: View {
         .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
     }
 
-    /// Proposed overtime digits, shrunk so the label, digits, and buttons still fit under the date.
+    /// Same size as the running clock. Shrink only when the label, digits, and buttons
+    /// would not fit under the date. Radio never goes below the running size.
     private func overtimeFontSize(screenHeight: CGFloat, scale k: CGFloat) -> CGFloat {
-        let proposed = clockSize * k * 0.75
+        let running = clockSize * k
+        if radioKeys { return running }
         let header: CGFloat = showHeader ? 20 : 0
         let chrome = header + 20 + 26 + Self.overtimeSpacing * 2 + Self.overtimeBottomInset
         let budget = screenHeight - chrome
-        let drawn = proposed * overtimeDigitFactor
-        guard budget > 8, drawn > budget else { return proposed }
-        return proposed * (budget / drawn)
+        let drawn = running * overtimeDigitFactor
+        guard budget > 8, drawn > budget, drawn > 0 else { return running }
+        return running * (budget / drawn)
     }
 
-    /// How tall the overtime digits are, as a fraction of the font size passed to `ClockText`.
+    /// How tall this theme's digits are, as a fraction of the font size passed to `ClockText`.
     private var overtimeDigitFactor: CGFloat {
         switch theme.digits {
         case .segments: return 0.8
-        case .dots, .sans: return CGFloat(7) / CGFloat(11) // sans switches to the dot matrix
+        case .dots: return CGFloat(7) / CGFloat(11)
+        case .sans: return 0.72 // SF digits are ~0.72 of the font size
         }
     }
 
-    /// Speaker + "overtime", the dot-matrix (or LCD) readout, then discard / include.
+    /// Speaker + "overtime", the same digits as the running clock, then discard / include.
     private func overtimeBlock(clockSize: CGFloat) -> some View {
         VStack(alignment: leading ? .leading : .center, spacing: Self.overtimeSpacing) {
             HStack(spacing: 5) {
@@ -548,9 +551,8 @@ private struct ScreenContent: View {
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(theme.dim)
 
-            // Plain-digit themes switch to dot-matrix in overtime so it's obvious at a glance.
             clockRow(ClockText(text: formatClock(timer.overtime),
-                               digits: theme.digits == .sans ? .dots : theme.digits,
+                               digits: theme.digits,
                                size: clockSize, color: theme.text),
                      floatControls: true)
 
@@ -565,9 +567,8 @@ private struct ScreenContent: View {
     private func clockRow<Clock: View>(_ clock: Clock, floatControls: Bool = false) -> some View {
         if radioKeys {
             if floatControls {
-                // The knurled knob is 56pt and the overtime readout is ~21pt. Letting the knob
-                // set the row height would leave ~17pt of empty space above and below the digits.
-                // The controls hang off the readout instead, so the 4pt stack gaps land on the digits.
+                // The knurled knob is 56pt. Letting it set the row height would pad the readout.
+                // The controls hang off the digits instead, so the stack gaps land on the clock.
                 clock
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .trailing) { radioControls }
