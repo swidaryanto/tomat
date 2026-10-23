@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var geniePhase: GeniePhase = .idle
     private var genieToken = 0
     private let genieAnimator = GenieAnimator()
+    /// Window opacity the in-flight open genie is heading toward. The handoff uses this, not a solid 1.
+    private var genieWindowOpacity: CGFloat = 1
     /// `TOMAT_GENIE_SELFTEST=1` records frames. `TOMAT_GENIE_TIMING=1` records frame gaps only.
     /// Either one plays hide, then open, then quits. Nil in normal launches.
     private enum GenieSelfTest { case hideThenOpen, quitAfterOpen }
@@ -167,6 +169,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Stay on the task list. Focus layout's saved frame is the mini strip.
         let tasks: WindowLayout? = .tasks
         if WindowLayout.forced != tasks { WindowLayout.forced = .tasks }
+        // Level is about to drop to normal, which makes the shared formula report solid.
+        // Read it now, while hover still matches the window on screen.
+        let chrome = chromeOpacity(pointerInsideWindow: hover.inside)
         mainWindow.level = .normal
         presentingExpandedList = false
         miniHeldOpen = false
@@ -174,10 +179,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         sideTab?.sync(sessionActive: timer.isActive)
         suspendFrameAutosave()
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        genieAnimator.hide(window: mainWindow, into: sideTabFrame(), reduceMotion: reduceMotion) {
+        genieAnimator.hide(
+            window: mainWindow,
+            into: sideTabFrame(),
+            reduceMotion: reduceMotion,
+            windowOpacity: chrome.window,
+            tabOpacity: chrome.tab
+        ) {
             guard let app = AppDelegate.shared, app.genieToken == token else { return }
             app.finishTuck()
         }
+        // Order-out does not deliver mouseExited. A stuck hover would make the next open solid.
+        hover.clear()
     }
 
     /// Grow the task list out of the side tab.
@@ -186,8 +199,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Already on screen and opaque: menu bar focusing it. Alpha 0 still counts as
         // hidden — ordering that front here skipped the reverse genie and popped the window.
         if mainWindow.isVisible && mainWindow.alphaValue > CGFloat(0.5) {
+            let chrome = chromeOpacity(pointerInsideWindow: hover.inside)
             holdListOpen()
-            mainWindow.alphaValue = CGFloat(1)
+            mainWindow.alphaValue = chrome.window
             NSApp.activate(ignoringOtherApps: true)
             mainWindow.makeKeyAndOrderFront(nil)
             updateMiniState()
@@ -195,6 +209,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         genieToken += 1
         let token = genieToken
+        // The window is not on screen, so a hover flag left over from the hide must not count.
+        let chrome = chromeOpacity(pointerInsideWindow: false)
+        genieWindowOpacity = chrome.window
         holdListOpen()
         geniePhase = .revealing
         updateMiniState()
@@ -212,7 +229,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self.mainWindow.alphaValue = CGFloat(0)
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        genieAnimator.show(window: mainWindow, from: sideTabFrame(), reduceMotion: reduceMotion) {
+        genieAnimator.show(
+            window: mainWindow,
+            from: sideTabFrame(),
+            reduceMotion: reduceMotion,
+            windowOpacity: chrome.window,
+            tabOpacity: chrome.tab
+        ) {
             guard let app = AppDelegate.shared, app.genieToken == token else { return }
             app.finishReveal()
         }
@@ -249,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard geniePhase == .revealing else { return }
         let testing = genieSelfTest == .quitAfterOpen
         withoutAnimation {
-            self.mainWindow.alphaValue = CGFloat(1)
+            self.mainWindow.alphaValue = self.genieWindowOpacity
             self.mainWindow.level = .normal
             NSApp.activate(ignoringOtherApps: true)
             self.mainWindow.makeKeyAndOrderFront(nil)
@@ -780,16 +803,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         applyOpacity(animated: true)
     }
 
+    /// Same alphas `applyOpacity` writes. `pointerInsideWindow` is the live hover while the
+    /// window is on screen, and false once it has been ordered out.
+    private func chromeOpacity(pointerInsideWindow: Bool) -> (window: CGFloat, tab: CGFloat) {
+        let floating = mainWindow.level == .floating
+        let pref = CGFloat(Pref.double(Pref.floatOpacity))
+        let window = SideTabOpacity.alpha(floating: floating, pointerInside: pointerInsideWindow, floatOpacity: pref)
+        let tab = SideTabOpacity.alpha(floating: floating, pointerInside: sideTab?.pointerInside ?? false, floatOpacity: pref)
+        return (window, tab)
+    }
+
     /// While floating over other windows the timer fades to the chosen opacity,
     /// and turns solid again while the pointer is over it.
     private func applyOpacity(animated: Bool = false) {
+        // The genie sampled both alphas when it started. Updating either mid-flight
+        // makes the crossfade land on a different opacity than the tab on screen.
+        guard geniePhase == .idle else { return }
         let floating = mainWindow.level == .floating
         let pref = CGFloat(Pref.double(Pref.floatOpacity))
         let alpha = SideTabOpacity.alpha(floating: floating, pointerInside: hover.inside, floatOpacity: pref)
         let tabAlpha = SideTabOpacity.alpha(floating: floating, pointerInside: sideTab?.pointerInside ?? false, floatOpacity: pref)
         sideTab?.setOpacity(tabAlpha, animated: animated)
-        // The genie owns the window's alpha, and a finished hide leaves it at 0 until open.
-        guard geniePhase == .idle else { return }
+        // A finished hide leaves the window at alpha 0 until open.
         if Pref.showsSideTab(), miniSuppressed, !presentingExpandedList, !mainWindow.isVisible { return }
         guard abs(mainWindow.alphaValue - alpha) > 0.001 else { return }
         if animated {
@@ -874,4 +909,7 @@ final class HoverWatcher: NSResponder {
 
     override func mouseEntered(with event: NSEvent) { inside = true; onChange() }
     override func mouseExited(with event: NSEvent) { inside = false; onChange() }
+
+    /// Drop a hover that survived order-out. Does not notify, so opacity is not recomputed from it.
+    func clear() { inside = false }
 }

@@ -35,6 +35,11 @@ final class GenieAnimator {
     private var outline: CAShapeLayer?
     /// Shadow drawn from the outline path, behind the columns. Not a pixel shadow of the masked sheet.
     private var shadowShape: CAShapeLayer?
+    /// Host of the columns and the shadow. Its opacity is the window/tab fade, so both scale together.
+    private var hostLayer: CALayer?
+    /// Shared chrome opacity for this run. The window's alpha is 0 while we capture, so these are passed in.
+    private var windowOpacity: CGFloat = 1
+    private var tabOpacity: CGFloat = 1
     private var windowRect = CGRect.zero
     private var tabRect = CGRect.zero
     /// Column and path coordinates are local to the sheet. This is the sheet's origin in the overlay.
@@ -80,7 +85,15 @@ final class GenieAnimator {
 
     /// Snapshot, hide the real window, and funnel the snapshot into `tab`.
     /// The completion runs with the window still ordered out. Frame and alpha are not touched.
-    func hide(window: NSWindow, into tab: NSRect, reduceMotion: Bool, completion: @escaping () -> Void) {
+    /// `windowOpacity` and `tabOpacity` are the shared chrome alphas (not `window.alphaValue`, which is about to be 0).
+    func hide(
+        window: NSWindow,
+        into tab: NSRect,
+        reduceMotion: Bool,
+        windowOpacity: CGFloat,
+        tabOpacity: CGFloat,
+        completion: @escaping () -> Void
+    ) {
         guard !running else { return }
         guard let shot = Self.capture(window) else {
             if logs { Self.appendLog("hide capture failed\n") }
@@ -89,13 +102,29 @@ final class GenieAnimator {
             completion()
             return
         }
-        play(shot: shot, window: window, tab: tab, hiding: true, reduceMotion: reduceMotion, completion: completion)
+        play(
+            shot: shot,
+            window: window,
+            tab: tab,
+            hiding: true,
+            reduceMotion: reduceMotion,
+            windowOpacity: windowOpacity,
+            tabOpacity: tabOpacity,
+            completion: completion
+        )
     }
 
     /// Reverse of `hide`. The window must already be ordered in at alpha 0 and laid out;
     /// this snapshots that frame, animates from the tab, then calls `completion` and
     /// removes the overlay in the same turn so the real window can be shown without a flicker.
-    func show(window: NSWindow, from tab: NSRect, reduceMotion: Bool, completion: @escaping () -> Void) {
+    func show(
+        window: NSWindow,
+        from tab: NSRect,
+        reduceMotion: Bool,
+        windowOpacity: CGFloat,
+        tabOpacity: CGFloat,
+        completion: @escaping () -> Void
+    ) {
         guard !running else { return }
         window.displayIfNeeded()
         window.contentView?.layoutSubtreeIfNeeded()
@@ -104,7 +133,16 @@ final class GenieAnimator {
             completion()
             return
         }
-        play(shot: shot, window: window, tab: tab, hiding: false, reduceMotion: reduceMotion, completion: completion)
+        play(
+            shot: shot,
+            window: window,
+            tab: tab,
+            hiding: false,
+            reduceMotion: reduceMotion,
+            windowOpacity: windowOpacity,
+            tabOpacity: tabOpacity,
+            completion: completion
+        )
     }
 
     /// Drop the overlay. The in-flight completion does not run.
@@ -128,6 +166,8 @@ final class GenieAnimator {
         tab: NSRect,
         hiding: Bool,
         reduceMotion: Bool,
+        windowOpacity: CGFloat,
+        tabOpacity: CGFloat,
         completion: @escaping () -> Void
     ) {
         let screen = Self.screenBounds(window: window, tab: tab)
@@ -191,6 +231,9 @@ final class GenieAnimator {
         self.windowRect = localWindow
         self.tabRect = localTab
         self.cornerRadius = Self.cornerRadius(of: window)
+        self.windowOpacity = min(CGFloat(1), max(CGFloat(0), windowOpacity))
+        self.tabOpacity = min(CGFloat(1), max(CGFloat(0), tabOpacity))
+        self.hostLayer = hostLayer
         self.onFinish = completion
         self.running = true
         let travel = hiding ? Self.hideDuration : Self.showDuration
@@ -209,6 +252,8 @@ final class GenieAnimator {
             shadowShape = nil
             captureRect = localWindow
             layer.opacity = hiding ? 1 : 0
+            // Hide starts on the window, open starts on the tab. The fade pose is how much of the window image is showing.
+            applyChromeOpacity(imageAmount: hiding ? CGFloat(1) : CGFloat(0))
         } else {
             fadeLayer = nil
             let stage = stageRect(in: hostLayer.bounds)
@@ -261,9 +306,15 @@ final class GenieAnimator {
         hostLayer.isGeometryFlipped = false
         CATransaction.commit()
         // Layers, mask, and the snapshot image exist before the clock starts. One layout pass
-        // uploads them so the first ticks are not also the first render.
+        // uploads them so the first ticks are not also the first render. Opacity is set again
+        // after that pass; the first tick does not move the pose.
         host.layoutSubtreeIfNeeded()
         hostLayer.layoutIfNeeded()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let imageAmount: CGFloat = reduceMotion ? (hiding ? 1 : 0) : Self.tipFade(hiding ? 0 : 1)
+        applyChromeOpacity(imageAmount: imageAmount)
+        CATransaction.commit()
         CATransaction.flush()
 
         overlay = panel
@@ -311,6 +362,7 @@ final class GenieAnimator {
             let eased = Self.ease(raw)
             pose = hiding ? (CGFloat(1) - eased) : eased
             fadeLayer?.opacity = Float(pose)
+            applyChromeOpacity(imageAmount: pose)
         } else {
             // Linear clock. Bend and slide carry their own curves, and open is that motion backwards.
             pose = hiding ? raw : (CGFloat(1) - raw)
@@ -367,6 +419,7 @@ final class GenieAnimator {
         sheet = nil
         outline = nil
         shadowShape = nil
+        hostLayer = nil
     }
 
     // MARK: - Pose
@@ -412,8 +465,18 @@ final class GenieAnimator {
         shadowShape?.path = path
         shadowShape?.shadowPath = path
         // The shadow eases off across the whole tuck. The pixels dissolve only in the last 6%, into the tab.
+        let fade = Self.tipFade(clamped)
         shadowShape?.shadowOpacity = Float(CGFloat(0.25) * (CGFloat(1) - clamped))
-        sheet?.opacity = Float(Self.tipFade(clamped))
+        sheet?.opacity = Float(fade)
+        // Host opacity covers the columns and the shadow, and follows the same dissolve toward the tab.
+        applyChromeOpacity(imageAmount: fade)
+    }
+
+    /// `imageAmount` is 1 on the window and 0 on the tab. One opacity on the host scales the columns and the shadow together.
+    private func applyChromeOpacity(imageAmount: CGFloat) {
+        let amount = min(CGFloat(1), max(CGFloat(0), imageAmount))
+        let alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
+        hostLayer?.opacity = Float(min(CGFloat(1), max(CGFloat(0), alpha)))
     }
 
     /// Same curve the columns use, at a continuous `u` (0 is the far edge, 1 is the tab).
