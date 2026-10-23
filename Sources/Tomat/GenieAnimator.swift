@@ -10,6 +10,14 @@ struct GenieRunStats {
     var handoffGapMs: Double = .nan
     var whiteOutside: Int = 0
     var samplesSaved: Int = 0
+    /// Partial-alpha pixels in the t = 0.50 frame. -1 when that frame was not measured.
+    var partialAlpha: Int = -1
+    /// Interior pixels of the t = 0 render checked against the snapshot. 0 when not measured.
+    var t0Samples: Int = 0
+    var t0Mismatch: Int = -1
+    var t0FlippedMismatch: Int = -1
+    /// Alpha at the window's top-left corner in the t = 0 render. -1 when not measured.
+    var cornerAlpha: Int = -1
     var finished: Bool = false
     /// Why a run never drew. Empty when the clock actually ticked.
     var reason: String = ""
@@ -28,7 +36,10 @@ struct GenieRunStats {
         let maxText = String(format: "%.3f", maxDt)
         let state = finished ? "ran" : "skipped"
         let why = reason.isEmpty ? "" : " reason=\(reason)"
-        return "\(prefix) frames=\(ticks) p50=\(p50Text) p99=\(p99Text) max=\(maxText) dropped=\(dropped) \(gap) white=\(whiteOutside) samples=\(samplesSaved) \(state)\(why)"
+        let edge = partialAlpha >= 0 ? " edge=\(partialAlpha)" : ""
+        let t0 = t0Mismatch >= 0 ? " t0=\(t0Mismatch)/\(t0Samples) flip=\(t0FlippedMismatch)" : ""
+        let corner = cornerAlpha >= 0 ? " corner=\(cornerAlpha)" : ""
+        return "\(prefix) frames=\(ticks) p50=\(p50Text) p99=\(p99Text) max=\(maxText) dropped=\(dropped) \(gap) white=\(whiteOutside) samples=\(samplesSaved)\(edge)\(t0)\(corner) \(state)\(why)"
     }
 }
 
@@ -76,6 +87,8 @@ final class GenieAnimator: NSObject {
     private var runStats = GenieRunStats()
     /// `TOMAT_GENIE_SELFTEST` position tag. Frames land in `/tmp/tomat-genie/<name>-t25.png` and the same for 50 and 75.
     private var positionName: String?
+    /// The bitmap uploaded for this run. The t = 0 frame is compared against it after the animation.
+    private var snapshot: CGImage?
 
     static var diagnosticsEnabled: Bool {
         let env = ProcessInfo.processInfo.environment
@@ -168,7 +181,7 @@ final class GenieAnimator: NSObject {
         return stats
     }
 
-    /// Save hide frames at t = 0.25, 0.50, and 0.75 under this position name.
+    /// Save hide frames at t = 0, 0.25, 0.50, and 0.75 under this position name.
     func beginPositionFrames(_ name: String) {
         positionName = name
     }
@@ -224,10 +237,15 @@ final class GenieAnimator: NSObject {
             giveUp(reason: reason, window: window, hiding: hiding, completion: completion)
             return
         }
-        guard renderer.upload(image) else {
+        guard renderer.upload(
+            image,
+            cornerRadius: Self.windowCornerRadius(window),
+            pointWidth: window.frame.width
+        ) else {
             giveUp(reason: "upload", window: window, hiding: hiding, completion: completion)
             return
         }
+        snapshot = image
 
         let panel = NSWindow(
             contentRect: frame,
@@ -282,7 +300,7 @@ final class GenieAnimator: NSObject {
         renderer.configure(metal, pointSize: frame.size)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        drawPose()
+        drawPose(sync: true)
         CATransaction.commit()
         CATransaction.flush()
         let overlayShown = CACurrentMediaTime()
@@ -290,10 +308,6 @@ final class GenieAnimator: NSObject {
         window.orderOut(nil)
         let windowHidden = CACurrentMediaTime()
         runStats.handoffGapMs = (overlayShown - windowHidden) * 1000
-
-        if Self.savesFrames, hiding, let name = positionName {
-            savePositionSamples(name)
-        }
 
         startedAt = nil
         previousStamp = nil
@@ -391,8 +405,15 @@ final class GenieAnimator: NSObject {
         let done = onFinish
         onFinish = nil
         if hiding {
+            // Drop the overlay and show the tab before the readback. The capture stays off the
+            // display link, and the self-test reads stats only after this returns to the run loop.
+            let shot = snapshot
+            let name = positionName
             removeOverlay()
             done?()
+            if Self.savesFrames, let name {
+                savePositionSamples(name, snapshot: shot)
+            }
         } else {
             // The caller orders the real window in. Drop the overlay in the same turn.
             done?()
@@ -401,7 +422,7 @@ final class GenieAnimator: NSObject {
         }
     }
 
-    private func drawPose() {
+    private func drawPose(sync: Bool = false) {
         guard let renderer, let metalLayer else { return }
         let amount = crossfading ? (CGFloat(1) - pose) : Self.tipFade(pose)
         let alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
@@ -413,27 +434,83 @@ final class GenieAnimator: NSObject {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        renderer.present(mesh, on: metalLayer, pointSize: overlayPointSize, opacity: alpha)
+        renderer.present(mesh, on: metalLayer, pointSize: overlayPointSize, opacity: alpha, sync: sync)
         CATransaction.commit()
     }
 
-    private func savePositionSamples(_ name: String) {
+    private func savePositionSamples(_ name: String, snapshot shot: CGImage?) {
         guard let renderer else { return }
         let marks: [(CGFloat, String)] = [
+            (CGFloat(0), "t00"),
             (CGFloat(0.25), "t25"),
             (CGFloat(0.50), "t50"),
             (CGFloat(0.75), "t75"),
         ]
         try? FileManager.default.createDirectory(at: Self.dumpDirectory, withIntermediateDirectories: true)
+        if name == "left" {
+            let text = GenieMesh.dump(window: windowRect, tab: tabRect)
+            try? Data(text.utf8).write(to: Self.dumpDirectory.appendingPathComponent("mesh.txt"))
+        }
         for mark in marks {
             let mesh = GenieMesh.vertices(window: windowRect, tab: tabRect, t: mark.0)
-            let amount = Self.tipFade(mark.0)
-            let alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
-            guard let rendered = renderer.renderOffscreen(mesh, pointSize: overlayPointSize, opacity: alpha) else { continue }
+            // t = 0 is compared with the snapshot at full opacity. Later frames keep the genie fade.
+            let alpha: CGFloat
+            if mark.0 <= 0 {
+                alpha = CGFloat(1)
+            } else {
+                let amount = Self.tipFade(mark.0)
+                alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
+            }
+            let corner: CGRect? = mark.0 <= 0 ? windowRect : nil
+            guard let rendered = renderer.renderOffscreen(mesh, pointSize: overlayPointSize, opacity: alpha, corner: corner) else { continue }
             runStats.whiteOutside += rendered.whiteOutside
+            if abs(mark.0 - CGFloat(0.5)) < CGFloat(0.001) {
+                runStats.partialAlpha = rendered.partialAlpha
+            }
+            if mark.0 <= 0 {
+                runStats.cornerAlpha = rendered.cornerAlpha
+                if let shot {
+                    writePNG(shot, name: "\(name)-snapshot.png")
+                    let match = GenieRenderer.interiorMismatch(
+                        snapshot: shot,
+                        rendered: rendered.image,
+                        window: windowRect,
+                        overlay: overlayPointSize
+                    )
+                    runStats.t0Samples = match.samples
+                    runStats.t0Mismatch = match.upright
+                    runStats.t0FlippedMismatch = match.flipped
+                    Self.noteSelfTest("\(name) t0 samples=\(match.samples) upright=\(match.upright) flipped=\(match.flipped) corner=\(rendered.cornerAlpha)\n")
+                }
+            }
             writePNG(rendered.image, name: "\(name)-\(mark.1).png")
             runStats.samplesSaved += 1
         }
+        if runStats.partialAlpha >= 0 {
+            Self.noteSelfTest("\(name) edge=\(runStats.partialAlpha)\n")
+        }
+        if name == "left" {
+            let extra = "t0 upright=\(runStats.t0Mismatch) flipped=\(runStats.t0FlippedMismatch) samples=\(runStats.t0Samples)\ncorner=\(runStats.cornerAlpha)\nedge=\(runStats.partialAlpha)\n"
+            if let data = extra.data(using: .utf8) {
+                let url = Self.dumpDirectory.appendingPathComponent("mesh.txt")
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    defer { try? handle.close() }
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: data)
+                }
+            }
+        }
+    }
+
+    /// The system window clips to its own curve. `cacheDisplay` often fills that curve with
+    /// opaque pixels, so the mesh keeps a 16pt corner when the layer does not report one.
+    private static func windowCornerRadius(_ window: NSWindow) -> CGFloat {
+        var view: NSView? = window.contentView
+        while let current = view {
+            if let radius = current.layer?.cornerRadius, radius > 1 { return radius }
+            view = current.superview
+        }
+        return 16
     }
 
     private func stopLink() {
@@ -450,6 +527,7 @@ final class GenieAnimator: NSObject {
         overlay = nil
         metalLayer = nil
         surface = nil
+        snapshot = nil
     }
 
     /// 1 until the last 6% of the tuck, then down to 0 so the overlay meets the tab's opacity.

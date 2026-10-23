@@ -52,6 +52,23 @@ enum GenieMesh {
         return result
     }
 
+    /// CPU positions for one window, so a sheared PNG can be checked against the mesh.
+    /// Each column is two vertices that share `x`: bottom (`v` = 1) then top (`v` = 0).
+    static func dump(window: CGRect, tab: CGRect) -> String {
+        var lines: [String] = []
+        lines.append(String(format: "window %.2f %.2f %.2f %.2f", window.minX, window.minY, window.width, window.height))
+        lines.append(String(format: "tab %.2f %.2f %.2f %.2f", tab.minX, tab.minY, tab.width, tab.height))
+        lines.append("columns share x; u left to right; v 0 is the top")
+        for t in [CGFloat(0), CGFloat(0.25), CGFloat(0.5), CGFloat(0.75), CGFloat(1)] {
+            let vertices = self.vertices(window: window, tab: tab, t: t)
+            lines.append(String(format: "t=%.2f count=%d", t, vertices.count))
+            for (index, vertex) in vertices.enumerated() {
+                lines.append(String(format: "%d x=%.3f y=%.3f u=%.4f v=%.4f", index, vertex.x, vertex.y, vertex.u, vertex.v))
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     /// Frame gaps from a display link, in milliseconds.
     enum FrameStats {
         static let droppedThresholdMs = 25.0
@@ -98,7 +115,9 @@ enum GenieMesh {
         let uu = clamp(u, 0, 1)
         let srcX = window.minX + uu * window.width
         let dstX = tab.minX + uu * tab.width
-        let midX = lerp(srcX, dstX, smoothstep(uu) * CGFloat(0.4))
+        // A small horizontal pull. The bend necks the right edge; the slide does the travel.
+        // Pulling 40% of the way to the tab during the bend turned the whole window into a wedge.
+        let midX = lerp(srcX, dstX, smoothstep(uu) * CGFloat(0.15))
         let x = mix(u: uu, t: t, from: srcX, mid: midX, to: dstX)
 
         let bowed = smoothstep(uu)
@@ -140,9 +159,12 @@ enum GenieMesh {
         return (t - start) / span
     }
 
-    /// Bend: fast at first, then it settles. cubic-bezier(0.16, 1, 0.3, 1).
+    /// Bend eases out, but not the cubic that is already at 1 by t = 0.25.
+    /// That curve made t = 0.25 and t = 0.75 the same wedge. Quadratic still starts immediately.
     private static func easeOutBend(_ x: CGFloat) -> CGFloat {
-        unitBezier(x, x1: 0.16, y1: 1, x2: 0.3, y2: 1)
+        let t = clamp(x, 0, 1)
+        let remain = CGFloat(1) - t
+        return CGFloat(1) - remain * remain
     }
 
     /// Slide into the tab: slow, then it accelerates. cubic-bezier(0.55, 0, 0.85, 0.35).

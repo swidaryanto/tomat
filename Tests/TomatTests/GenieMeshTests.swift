@@ -105,6 +105,12 @@ final class GenieMeshTests: XCTestCase {
         XCTAssertGreaterThan(midRightBottom.x, window.maxX + 20)
         XCTAssertLessThan(midRightBottom.x, tab.minX - 20)
         XCTAssertLessThan(mid[0].x, window.minX + window.width * 0.25)
+        // Not a point yet, and the body has not moved. t = 0.75 must look different.
+        XCTAssertGreaterThan(rightTop.y - rightBottom.y, window.height * 0.2)
+        XCTAssertEqual(vertices[0].x, window.minX, accuracy: 1)
+        let late = GenieMesh.vertices(window: window, tab: tab, t: 0.75)
+        XCTAssertGreaterThan(late[0].x, window.minX + 40)
+        XCTAssertGreaterThan(late[1].y - late[0].y, window.height * 0.5)
     }
 
     func testMeanXMovesTowardTheTab() {

@@ -498,7 +498,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if !hide.measured { reasons.append("no-frames") }
         if !open.finished || !open.measured { reasons.append("open-skipped") }
         if hide.whiteOutside > 0 { reasons.append("white") }
-        if GenieAnimator.savesFrames && hide.samplesSaved < 3 { reasons.append("no-render") }
+        if GenieAnimator.savesFrames && hide.samplesSaved < 4 { reasons.append("no-render") }
+        if hide.partialAlpha == 0 { reasons.append("edge") }
+        // Upside-down digits disagree across most of the interior. A small filter mismatch does not.
+        if hide.t0Samples > 0, hide.t0Mismatch >= 0, hide.t0Mismatch * 2 > hide.t0Samples {
+            reasons.append("t0")
+        }
+        if hide.cornerAlpha > 240 { reasons.append("corner") }
         let verdict = reasons.isEmpty ? "ok" : "FAIL " + reasons.joined(separator: ",")
         return "\(hide.line(prefix: name)) \(open.line(prefix: "open")) \(verdict)"
     }

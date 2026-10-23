@@ -3,16 +3,37 @@ import CoreGraphics
 import Metal
 import simd
 
+/// One offscreen frame. `partialAlpha` counts pixels that are neither clear nor opaque,
+/// which is how an antialiased silhouette shows up after the resolve.
+struct GenieRaster {
+    var image: CGImage
+    var whiteOutside: Int
+    var partialAlpha: Int
+    /// Alpha of the window's top-left corner in this image. -1 when the corner was not sampled.
+    var cornerAlpha: Int
+}
+
 /// Draws the genie mesh with a single triangle strip. The load action is a fully transparent
 /// clear, so pixels the mesh does not cover stay clear instead of white.
 @MainActor
 final class GenieRenderer {
+    private static let sampleCount = 4
+    /// 128 columns plus the closing edge, bottom and top.
+    private static let vertexCapacity = (128 + 1) * 2
+
     private let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let pipeline: MTLRenderPipelineState
+    private let pipelineMSAA: MTLRenderPipelineState
+    private let pipelineDirect: MTLRenderPipelineState
     private var texture: MTLTexture?
-    /// The command buffer keeps using this after `present` returns. Replaced on the next draw.
-    private var retainedVertices: MTLBuffer?
+    /// Three copies so a frame can be in flight while the next one is filled.
+    private let vertexRing: [MTLBuffer]
+    private var ringIndex = 0
+    private var sampleTexture: MTLTexture?
+    private var sampleWidth = 0
+    private var sampleHeight = 0
+    /// The last buffer submitted. Offscreen readback waits for it so the two passes do not share the MSAA texture.
+    private var inflight: MTLCommandBuffer?
     let scale: CGFloat
     /// `no-device`, `no-queue`, `shader`, or `pipeline` when `init` returns nil.
     static var lastBootError = ""
@@ -32,16 +53,30 @@ final class GenieRenderer {
         self.device = device
         self.queue = queue
         self.scale = max(scale, CGFloat(1))
-        guard let pipeline = Self.makePipeline(device: device) else {
+        guard let msaa = Self.makePipeline(device: device, samples: sampleCount),
+              let direct = Self.makePipeline(device: device, samples: 1) else {
             if Self.lastBootError.isEmpty { Self.lastBootError = "pipeline" }
             return nil
         }
-        self.pipeline = pipeline
+        self.pipelineMSAA = msaa
+        self.pipelineDirect = direct
+        var ring: [MTLBuffer] = []
+        let length = MemoryLayout<GPUVertex>.stride * vertexCapacity
+        for _ in 0..<3 {
+            guard let buffer = device.makeBuffer(length: length, options: .storageModeShared) else {
+                Self.lastBootError = "buffer"
+                return nil
+            }
+            ring.append(buffer)
+        }
+        self.vertexRing = ring
+        warm()
     }
 
+    /// `cornerRadius` is in points. The bitmap keeps that curve as transparent alpha.
     @discardableResult
-    func upload(_ image: CGImage) -> Bool {
-        guard let packed = Self.topDownRGBA(image) else { return false }
+    func upload(_ image: CGImage, cornerRadius: CGFloat, pointWidth: CGFloat) -> Bool {
+        guard let packed = Self.straightRGBA(image, cornerRadius: cornerRadius, pointWidth: pointWidth) else { return false }
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba8Unorm,
             width: packed.width,
@@ -77,24 +112,32 @@ final class GenieRenderer {
         let width = max(Int(ceil(Double(pointSize.width * scale))), 1)
         let height = max(Int(ceil(Double(pointSize.height * scale))), 1)
         layer.drawableSize = CGSize(width: width, height: height)
+        // The multisample target exists before the first drawable, so frame 0 does not allocate it.
+        _ = multisampleTexture(width: width, height: height)
     }
 
     /// Present into the layer. Call inside a CATransaction; the drawable shows up on flush.
+    /// `sync` waits until the buffer is scheduled. Only the handoff frame needs that. Waiting
+    /// on every frame stalls the display link and shows up as a multi-hundred-millisecond gap.
     @discardableResult
-    func present(_ vertices: [GenieVertex], on layer: CAMetalLayer, pointSize: CGSize, opacity: CGFloat) -> Bool {
+    func present(_ vertices: [GenieVertex], on layer: CAMetalLayer, pointSize: CGSize, opacity: CGFloat, sync: Bool) -> Bool {
         guard let drawable = layer.nextDrawable() else { return false }
         guard let buffer = commandBuffer(vertices: vertices, target: drawable.texture, pointSize: pointSize, opacity: opacity) else {
             return false
         }
+        inflight = buffer
         buffer.commit()
-        buffer.waitUntilScheduled()
+        if sync {
+            buffer.waitUntilScheduled()
+        }
         drawable.present()
         return true
     }
 
     /// Same pipeline, into a texture this process can read back. `whiteOutside` counts opaque
-    /// white pixels the mesh does not cover.
-    func renderOffscreen(_ vertices: [GenieVertex], pointSize: CGSize, opacity: CGFloat) -> (image: CGImage, whiteOutside: Int)? {
+    /// white pixels the mesh does not cover. `corner` is the window rect in the same point space
+    /// as the vertices; its top-left pixel is sampled for the rounded-corner check.
+    func renderOffscreen(_ vertices: [GenieVertex], pointSize: CGSize, opacity: CGFloat, corner: CGRect? = nil) -> GenieRaster? {
         let pixelWidth = max(Int(ceil(Double(pointSize.width * scale))), 1)
         let pixelHeight = max(Int(ceil(Double(pointSize.height * scale))), 1)
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -106,6 +149,9 @@ final class GenieRenderer {
         desc.usage = [.renderTarget]
         desc.storageMode = .private
         let bytesPerRow = (pixelWidth * 4 + 255) / 256 * 256
+        // The on-screen pass may still be using the multisample texture.
+        inflight?.waitUntilCompleted()
+        inflight = nil
         guard let target = device.makeTexture(descriptor: desc),
               let buffer = commandBuffer(vertices: vertices, target: target, pointSize: pointSize, opacity: opacity),
               let readback = device.makeBuffer(length: bytesPerRow * pixelHeight, options: .storageModeShared),
@@ -145,33 +191,37 @@ final class GenieRenderer {
             scale: scale,
             vertices: vertices
         )
+        let partial = Self.edgeFeather(
+            bytes: bytes,
+            width: pixelWidth,
+            height: pixelHeight,
+            scale: scale,
+            vertices: vertices
+        )
+        let cornerAlpha = Self.cornerAlpha(bytes: bytes, width: pixelWidth, height: pixelHeight, pointSize: pointSize, corner: corner)
         guard let image = Self.image(bytes: bytes, width: pixelWidth, height: pixelHeight) else { return nil }
-        return (image, white)
+        return GenieRaster(image: image, whiteOutside: white, partialAlpha: partial, cornerAlpha: cornerAlpha)
     }
 
     private func commandBuffer(vertices: [GenieVertex], target: MTLTexture, pointSize: CGSize, opacity: CGFloat) -> MTLCommandBuffer? {
         guard pointSize.width > 1, pointSize.height > 1, !vertices.isEmpty, let source = texture else { return nil }
-        guard let buffer = queue.makeCommandBuffer(), let encoder = renderEncoder(buffer: buffer, target: target) else { return nil }
-        var gpu: [GPUVertex] = []
-        gpu.reserveCapacity(vertices.count)
-        for vertex in vertices {
-            gpu.append(GPUVertex(
+        let count = min(vertices.count, Self.vertexCapacity)
+        guard count >= 3, let buffer = queue.makeCommandBuffer() else { return nil }
+        let vertexBuffer = vertexRing[ringIndex]
+        ringIndex = (ringIndex + 1) % vertexRing.count
+        let ptr = vertexBuffer.contents().bindMemory(to: GPUVertex.self, capacity: count)
+        for index in 0..<count {
+            let vertex = vertices[index]
+            ptr[index] = GPUVertex(
                 x: Float(vertex.x),
                 y: Float(vertex.y),
                 u: Float(vertex.u),
                 v: Float(vertex.v)
-            ))
+            )
         }
-        guard let vertexBuffer = device.makeBuffer(
-            bytes: gpu,
-            length: MemoryLayout<GPUVertex>.stride * gpu.count,
-            options: .storageModeShared
-        ) else {
-            encoder.endEncoding()
-            return nil
-        }
-        retainedVertices = vertexBuffer
-        encoder.setRenderPipelineState(pipeline)
+        let samples = multisampleTexture(width: target.width, height: target.height)
+        guard let encoder = renderEncoder(buffer: buffer, target: target, samples: samples) else { return nil }
+        encoder.setRenderPipelineState(samples == nil ? pipelineDirect : pipelineMSAA)
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
         var view = SIMD2<Float>(Float(pointSize.width), Float(pointSize.height))
@@ -179,21 +229,65 @@ final class GenieRenderer {
         var fade = Float(min(CGFloat(1), max(CGFloat(0), opacity)))
         encoder.setFragmentBytes(&fade, length: MemoryLayout<Float>.stride, index: 0)
         encoder.setFragmentTexture(source, index: 0)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: gpu.count)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: count)
         encoder.endEncoding()
         return buffer
     }
 
-    private func renderEncoder(buffer: MTLCommandBuffer, target: MTLTexture) -> MTLRenderCommandEncoder? {
+    /// 4x target for this drawable size, created before the first frame and reused.
+    private func multisampleTexture(width: Int, height: Int) -> MTLTexture? {
+        guard width > 0, height > 0 else { return nil }
+        if let sampleTexture, sampleWidth == width, sampleHeight == height { return sampleTexture }
+        let desc = MTLTextureDescriptor()
+        desc.textureType = .type2DMultisample
+        desc.pixelFormat = .rgba8Unorm
+        desc.width = width
+        desc.height = height
+        desc.sampleCount = Self.sampleCount
+        desc.usage = [.renderTarget]
+        desc.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: desc) else { return nil }
+        sampleTexture = texture
+        sampleWidth = width
+        sampleHeight = height
+        return texture
+    }
+
+    private func renderEncoder(buffer: MTLCommandBuffer, target: MTLTexture, samples: MTLTexture?) -> MTLRenderCommandEncoder? {
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
+        if let samples {
+            pass.colorAttachments[0].texture = samples
+            pass.colorAttachments[0].resolveTexture = target
+            pass.colorAttachments[0].storeAction = .multisampleResolve
+        } else {
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].storeAction = .store
+        }
         pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         return buffer.makeRenderCommandEncoder(descriptor: pass)
     }
 
-    private static func makePipeline(device: MTLDevice) -> MTLRenderPipelineState? {
+    /// Compile both pipelines and clear a tiny target so the first animation frame does not pay for it.
+    private func warm() {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 4, height: 4, mipmapped: false)
+        desc.usage = [.renderTarget]
+        desc.storageMode = .private
+        guard let samples = multisampleTexture(width: 4, height: 4),
+              let target = device.makeTexture(descriptor: desc),
+              let buffer = queue.makeCommandBuffer(),
+              let encoder = renderEncoder(buffer: buffer, target: target, samples: samples) else { return }
+        encoder.setRenderPipelineState(pipelineMSAA)
+        encoder.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        // The animation's drawable is a different size. Drop the 4px target so frame 0 allocates the real one.
+        sampleTexture = nil
+        sampleWidth = 0
+        sampleHeight = 0
+    }
+
+    private static func makePipeline(device: MTLDevice, samples: Int) -> MTLRenderPipelineState? {
         let library: MTLLibrary
         do {
             library = try device.makeLibrary(source: shader, options: nil)
@@ -211,6 +305,7 @@ final class GenieRenderer {
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = vertex
         desc.fragmentFunction = fragment
+        desc.sampleCount = samples
         desc.colorAttachments[0].pixelFormat = .rgba8Unorm
         desc.colorAttachments[0].isBlendingEnabled = true
         desc.colorAttachments[0].sourceRGBBlendFactor = .one
@@ -227,9 +322,10 @@ final class GenieRenderer {
         }
     }
 
-    /// Packs the snapshot into RGBA8. The translate below flips the context, but the Mac frames
-    /// still drew the Cocoa bottom row at the top of the mesh. The shader samples `1 - v`.
-    private static func topDownRGBA(_ image: CGImage) -> (bytes: Data, width: Int, height: Int)? {
+    /// Packs the snapshot into RGBA8 without a y flip. The previous translate/scale turned the
+    /// Mac digits upside down. `v` = 0 stays the top row. A rounded rect then clears the corners
+    /// and antialiases that curve, so the window shape is in the alpha, not a hard rectangle.
+    private static func straightRGBA(_ image: CGImage, cornerRadius: CGFloat, pointWidth: CGFloat) -> (bytes: Data, width: Int, height: Int)? {
         let width = image.width
         let height = image.height
         guard width > 0, height > 0 else { return nil }
@@ -244,9 +340,17 @@ final class GenieRenderer {
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return false }
-            ctx.translateBy(x: 0, y: CGFloat(height))
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.setShouldAntialias(true)
+            ctx.setAllowsAntialiasing(true)
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            if cornerRadius > CGFloat(0.5), pointWidth > CGFloat(1) {
+                let radius = min(cornerRadius * CGFloat(width) / pointWidth, min(CGFloat(width), CGFloat(height)) / 2)
+                ctx.setBlendMode(.destinationIn)
+                let rect = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+                ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                ctx.fillPath()
+            }
             return true
         }
         guard drew else { return nil }
@@ -269,6 +373,128 @@ final class GenieRenderer {
             shouldInterpolate: false,
             intent: .defaultIntent
         )
+    }
+
+    /// Feathered crossings of the top silhouette. -1 when the edge was not on the image.
+    /// An aliased edge steps from clear to solid in one pixel; MSAA leaves a partial pixel between.
+    private static func edgeFeather(bytes: [UInt8], width: Int, height: Int, scale: CGFloat, vertices: [GenieVertex]) -> Int {
+        guard width > 2, height > 2, vertices.count >= 4, bytes.count >= width * height * 4 else { return -1 }
+        let safe = max(scale, CGFloat(1))
+        var feather = 0
+        var hard = 0
+        var index = 1
+        while index + 2 < vertices.count {
+            let from = vertices[index]
+            let to = vertices[index + 2]
+            for step in 0..<4 {
+                let u = CGFloat(step) / CGFloat(4)
+                let x = from.x + (to.x - from.x) * u
+                let y = from.y + (to.y - from.y) * u
+                let col = Int(round(Double(x * safe)))
+                let row = height - Int(round(Double(y * safe)))
+                if col <= 0 || col >= width - 1 || row <= 3 || row >= height - 4 { continue }
+                var sawClear = false
+                var sawSolid = false
+                var sawPartial = false
+                var dy = -3
+                while dy <= 3 {
+                    let alpha = Int(bytes[((row + dy) * width + col) * 4 + 3])
+                    if alpha < 16 {
+                        sawClear = true
+                    } else if alpha > 240 {
+                        sawSolid = true
+                    } else {
+                        sawPartial = true
+                    }
+                    dy += 1
+                }
+                if sawClear, sawSolid {
+                    if sawPartial { feather += 1 } else { hard += 1 }
+                }
+            }
+            index += 2
+        }
+        if feather + hard == 0 { return -1 }
+        return feather
+    }
+
+    /// Top-left pixel of `corner` in an image whose row 0 is the top. -1 when it cannot be sampled.
+    private static func cornerAlpha(bytes: [UInt8], width: Int, height: Int, pointSize: CGSize, corner: CGRect?) -> Int {
+        guard let corner, width > 1, height > 1, pointSize.width > 1, pointSize.height > 1 else { return -1 }
+        let col = Int(round(Double(corner.minX / pointSize.width * CGFloat(width))))
+        let rowFromBottom = corner.maxY / pointSize.height * CGFloat(height)
+        let row = Int(round(Double(CGFloat(height) - rowFromBottom)))
+        guard col >= 0, col < width, row >= 0, row < height else { return -1 }
+        return Int(bytes[(row * width + col) * 4 + 3])
+    }
+
+    /// How many interior snapshot pixels disagree with the t = 0 render, upright and flipped.
+    /// Both images are read as row 0 = top, which is how a CGImage displays.
+    static func interiorMismatch(snapshot: CGImage, rendered: CGImage, window: CGRect, overlay: CGSize) -> (samples: Int, upright: Int, flipped: Int) {
+        guard let snap = rasterTop(snapshot), let rend = rasterTop(rendered),
+              overlay.width > 1, overlay.height > 1, snap.width > 8, snap.height > 8 else {
+            return (0, 0, 0)
+        }
+        let left = Int(round(Double(window.minX / overlay.width * CGFloat(rend.width))))
+        let top = Int(round(Double((overlay.height - window.maxY) / overlay.height * CGFloat(rend.height))))
+        let scaleX = (window.width / overlay.width * CGFloat(rend.width)) / CGFloat(snap.width)
+        let scaleY = (window.height / overlay.height * CGFloat(rend.height)) / CGFloat(snap.height)
+        let inset = 4
+        var samples = 0
+        var upright = 0
+        var flipped = 0
+        var sy = inset
+        while sy < snap.height - inset {
+            var sx = inset
+            while sx < snap.width - inset {
+                let rx = left + Int(round(Double(CGFloat(sx) * scaleX)))
+                let ry = top + Int(round(Double(CGFloat(sy) * scaleY)))
+                let ryFlip = top + Int(round(Double(CGFloat(snap.height - 1 - sy) * scaleY)))
+                if rx >= 0, rx < rend.width, ry >= 0, ry < rend.height, ryFlip >= 0, ryFlip < rend.height {
+                    samples += 1
+                    if !samePixel(snap.bytes, snap.width, sx, sy, rend.bytes, rend.width, rx, ry) { upright += 1 }
+                    if !samePixel(snap.bytes, snap.width, sx, sy, rend.bytes, rend.width, rx, ryFlip) { flipped += 1 }
+                }
+                sx += 1
+            }
+            sy += 1
+        }
+        return (samples, upright, flipped)
+    }
+
+    private static func rasterTop(_ image: CGImage) -> (bytes: [UInt8], width: Int, height: Int)? {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let ok = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(
+                data: raw.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            // This copy is for the compare only. Flip so row 0 is the top of what the image displays.
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard ok else { return nil }
+        return (bytes, width, height)
+    }
+
+    private static func samePixel(_ a: [UInt8], _ aw: Int, _ ax: Int, _ ay: Int, _ b: [UInt8], _ bw: Int, _ bx: Int, _ by: Int) -> Bool {
+        let ai = (ay * aw + ax) * 4
+        let bi = (by * bw + bx) * 4
+        if a[ai + 3] < 10, b[bi + 3] < 10 { return true }
+        for channel in 0..<4 {
+            if abs(Int(a[ai + channel]) - Int(b[bi + channel])) > 28 { return false }
+        }
+        return true
     }
 
     /// Opaque white (premultiplied) that the strip does not cover. A 2px halo is treated as
@@ -388,7 +614,7 @@ final class GenieRenderer {
     }
 
     /// Positive NDC y is up, and the view's origin is the bottom left, so a point maps straight
-    /// through. Mesh v = 0 is the top of the window; the shader flips it for the bitmap.
+    /// through. Mesh v = 0 is the top of the window and of the bitmap.
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -413,9 +639,8 @@ final class GenieRenderer {
         float2 ndc = float2(in.x / size.x, in.y / size.y) * 2.0 - 1.0;
         GenieOut out;
         out.position = float4(ndc, 0.0, 1.0);
-        // Mesh v=0 is the top of the window. The uploaded bitmap's first row is the Cocoa
-        // bottom, so sample the other end or the digits draw upside down.
-        out.uv = float2(in.u, 1.0 - in.v);
+        // v = 0 is the top of the window and the top row of the bitmap. No second flip.
+        out.uv = float2(in.u, in.v);
         return out;
     }
 
