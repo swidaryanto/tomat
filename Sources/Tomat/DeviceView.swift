@@ -896,7 +896,7 @@ private struct OvertimePillStyle: ButtonStyle {
         let shadowOpacity = pressed ? 0.06 : 0.12
         let shadowRadius: CGFloat = pressed ? 1.0 : 2.5
         let shadowY: CGFloat = pressed ? 0.5 : 1.0
-        configuration.label
+        return configuration.label
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(label)
             .padding(.horizontal, 14)
