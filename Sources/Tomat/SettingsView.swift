@@ -11,6 +11,8 @@ enum SettingsPageMotion {
     static let reduceDuration: TimeInterval = 0.12
     /// Same distance for an adjacent tab and for a skip. Direction comes from the index, not the distance.
     static let offset: CGFloat = 10
+    /// Applied only to the page that is leaving, and only while it is still opaque.
+    /// The arriving page is never blurred. A blur on a transparent page rasterized blank and stayed blank.
     static let blur: CGFloat = 3
 
     static func animation(reduceMotion: Bool) -> Animation {
@@ -19,6 +21,40 @@ enum SettingsPageMotion {
 
     static var timingFunction: CAMediaTimingFunction {
         CAMediaTimingFunction(controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
+    }
+}
+
+/// Programmatic tab changes (the settings self-test) enter through the same path as a click.
+/// Pages queue so two selects in one turn both run, in order.
+final class SettingsPageRelay: ObservableObject {
+    static let shared = SettingsPageRelay()
+    @Published private(set) var token = 0
+    private var pending: [SettingsView.Page] = []
+
+    func select(_ page: SettingsView.Page) {
+        pending.append(page)
+        token += 1
+    }
+
+    func takePending() -> [SettingsView.Page] {
+        let pages = pending
+        pending.removeAll()
+        return pages
+    }
+}
+
+/// Pose the live settings page committed to. The self-test reads this once a transition has settled.
+enum SettingsPagePose {
+    static var page: SettingsView.Page = .general
+    static var opacity: Double = 1
+    static var offset: Double = 0
+    static var blur: Double = 0
+
+    static func record(page: SettingsView.Page, opacity: Double, offset: Double, blur: Double) {
+        self.page = page
+        self.opacity = opacity
+        self.offset = offset
+        self.blur = blur
     }
 }
 
@@ -38,6 +74,17 @@ struct SettingsView: View {
     }
 
     @State private var page: Page
+    /// Pill follows `tab`, which changes inside the motion animation. `page` is the content.
+    @State private var tab: Page
+    /// Page on its way out. Nil once the transition has committed, so the settled tree has no opacity or blur.
+    @State private var outgoing: Page?
+    /// 0 is the from-pose (outgoing solid, incoming transparent). 1 is the to-pose.
+    @State private var progress: CGFloat = 1
+    /// +1 moves toward a higher tab index. The distance stays `offset` even when a tab is skipped.
+    @State private var direction: CGFloat = 1
+    @State private var animating = false
+    @State private var motionToken = 0
+    @ObservedObject private var pageRelay: SettingsPageRelay
     /// Constant gap under the traffic lights. The same on every page, so the tabs cannot jump.
     var topInset: CGFloat
     /// Live window fills the frame. Measurement uses the page's own height.
@@ -48,6 +95,8 @@ struct SettingsView: View {
 
     init(page: Page = .general, topInset: CGFloat = 0, fillsWindow: Bool = true, onPage: @escaping (Page) -> Void = { _ in }) {
         _page = State(initialValue: page)
+        _tab = State(initialValue: page)
+        _pageRelay = ObservedObject(wrappedValue: SettingsPageRelay.shared)
         self.topInset = topInset
         self.fillsWindow = fillsWindow
         self.onPage = onPage
@@ -55,7 +104,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageTabs(selection: $page)
+            PageTabs(selection: tab) { show($0) }
                 .padding(.horizontal, 20)
                 .padding(.top, 6) // just under the title bar
                 .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
@@ -71,40 +120,98 @@ struct SettingsView: View {
         .ignoresSafeArea()
         // White in light mode, near-black in dark (like System Settings); the form cards sit on it in grey.
         .background(Color(nsColor: .controlBackgroundColor).ignoresSafeArea())
-        .onChange(of: page) { _, new in onPage(new) }
+        .onAppear {
+            guard fillsWindow, !animating else { return }
+            SettingsPagePose.record(page: page, opacity: 1, offset: 0, blur: 0)
+        }
+        .onChange(of: pageRelay.token) { _, _ in
+            guard fillsWindow else { return }
+            for next in pageRelay.takePending() {
+                show(next)
+            }
+        }
     }
 
-    /// Live window keeps every page mounted so a click mid-animation retargets offset and opacity.
     /// Measurement renders one page, so the fitting height stays that page's own height.
+    /// The live window animates only the outgoing page plus the incoming one, then drops back to a
+    /// plain page. A settled page has no opacity, offset, or blur modifier, so a filter cannot leave it blank.
     @ViewBuilder private var pageLayer: some View {
-        if fillsWindow {
+        if fillsWindow, animating {
             ZStack(alignment: .top) {
-                ForEach(Page.allCases) { candidate in
-                    pageBody(candidate)
-                        .compositingGroup()
-                        .blur(radius: pageBlur(candidate))
-                        .offset(x: pageShift(candidate))
-                        .opacity(candidate == page ? 1 : 0)
-                        .allowsHitTesting(candidate == page)
-                        .accessibilityHidden(candidate != page)
+                if let outgoing {
+                    pageBody(outgoing)
+                        .blur(radius: reduceMotion ? 0 : SettingsPageMotion.blur * progress)
+                        .offset(x: outgoingShift)
+                        .opacity(Double(1 - progress))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
+                pageBody(page)
+                    .offset(x: incomingShift)
+                    .opacity(Double(progress))
+                    .allowsHitTesting(progress > 0.5)
             }
-            .animation(SettingsPageMotion.animation(reduceMotion: reduceMotion), value: page)
         } else {
             pageBody(page)
         }
     }
 
-    /// Pages on the right sit 10pt right; pages on the left sit 10pt left. The current page sits at 0.
-    /// Skipping a tab uses that same 10pt, not a multiple of the gap.
-    private func pageShift(_ candidate: Page) -> CGFloat {
-        guard !reduceMotion, candidate != page else { return 0 }
-        return candidate.index > page.index ? SettingsPageMotion.offset : -SettingsPageMotion.offset
+    /// Same 10pt for an adjacent tab and a skip. Reduce Motion fades in place.
+    private var incomingShift: CGFloat {
+        let distance = reduceMotion ? CGFloat(0) : SettingsPageMotion.offset
+        return direction * distance * (1 - progress)
     }
 
-    private func pageBlur(_ candidate: Page) -> CGFloat {
-        guard !reduceMotion, candidate != page else { return 0 }
-        return SettingsPageMotion.blur
+    private var outgoingShift: CGFloat {
+        let distance = reduceMotion ? CGFloat(0) : SettingsPageMotion.offset
+        return -direction * distance * progress
+    }
+
+    /// A click, or the self-test, both come here. A click while one is in flight replants the from-pose
+    /// and animates again; the previous completion is ignored.
+    private func show(_ new: Page) {
+        guard fillsWindow, new != page else { return }
+        let reduce = reduceMotion
+        let travel: CGFloat = new.index >= page.index ? 1 : -1
+        motionToken += 1
+        let token = motionToken
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            outgoing = page
+            direction = travel
+            progress = 0
+            page = new
+            animating = true
+        }
+        let anim = SettingsPageMotion.animation(reduceMotion: reduce)
+        DispatchQueue.main.async {
+            guard token == self.motionToken else { return }
+            self.onPage(new)
+            withAnimation(anim) {
+                self.progress = 1
+                self.tab = new
+            } completion: {
+                self.finish(token)
+            }
+        }
+        let delay = (reduce ? SettingsPageMotion.reduceDuration : SettingsPageMotion.duration) + 0.08
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            self.finish(token)
+        }
+    }
+
+    /// Replaces the animating pair with the plain target page. Idempotent, and a newer click wins.
+    private func finish(_ token: Int) {
+        guard token == motionToken, animating else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            animating = false
+            outgoing = nil
+            progress = 1
+        }
+        SettingsPagePose.record(page: page, opacity: 1, offset: 0, blur: 0)
     }
 
     @ViewBuilder private func pageBody(_ page: Page) -> some View {
@@ -132,7 +239,8 @@ enum OpacityReadout {
 
 /// Tabs in a light track; the selected one fills with the accent color, like System Settings.
 private struct PageTabs: View {
-    @Binding var selection: SettingsView.Page
+    var selection: SettingsView.Page
+    var onSelect: (SettingsView.Page) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -142,7 +250,7 @@ private struct PageTabs: View {
                 let selected = page == selection
                 Button {
                     guard page != selection else { return }
-                    selection = page
+                    onSelect(page)
                 } label: {
                     Text(page.rawValue)
                         .font(.system(size: 13))

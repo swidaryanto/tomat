@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 
 /// Owns the menu bar item and the two windows (main timer + settings).
@@ -69,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         showMain()
         scheduleGenieSelfTestIfRequested()
+        scheduleSettingsSelfTestIfRequested()
 
         #if DEV_TOOLS
         if ProcessInfo.processInfo.environment["TOMAT_DEBUG_CHROME"] != nil {
@@ -338,6 +340,149 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { NSApp.terminate(nil) }
             }
+        }
+    }
+
+    /// `TOMAT_SETTINGS_SELFTEST=1`: open Settings, run every tab change, write frames, quit.
+    /// Skipped when a genie diagnostic launch is already going to quit the process.
+    private func scheduleSettingsSelfTestIfRequested() {
+        guard ProcessInfo.processInfo.environment["TOMAT_SETTINGS_SELFTEST"] == "1" else { return }
+        guard !GenieAnimator.diagnosticsEnabled else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            MainActor.assumeIsolated { AppDelegate.shared?.runSettingsSelfTest() }
+        }
+    }
+
+    private var settingsFrameWatch: SettingsFrameWatch?
+    private let settingsEncodeQueue = DispatchQueue(label: "tomat.settings.png", qos: .utility)
+
+    private func runSettingsSelfTest() {
+        let root = URL(fileURLWithPath: "/tmp/tomat-settings", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        appendSettingsLog("settings self-test\n\n")
+        showSettings()
+        settingsWindow?.displayIfNeeded()
+        // Let General paint before the first click. SwiftUI has to commit the hosting view.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            MainActor.assumeIsolated { self.playSettingsSteps(from: 0) }
+        }
+    }
+
+    /// Six transitions, 0.6s apart, then General → Sounds → Themes inside 80ms.
+    private func playSettingsSteps(from index: Int) {
+        let steps: [(String, [SettingsView.Page])] = [
+            ("01-general-to-sounds", [.sounds]),
+            ("02-sounds-to-themes", [.themes]),
+            ("03-themes-to-general", [.general]),
+            ("04-general-to-themes", [.themes]),
+            ("05-themes-to-sounds", [.sounds]),
+            ("06-sounds-to-general", [.general]),
+            ("07-general-to-sounds-to-themes", [.sounds, .themes]),
+        ]
+        guard index < steps.count else {
+            appendSettingsLog("done\n")
+            // PNG writes run off the animation thread. Wait until those files are on disk.
+            settingsEncodeQueue.sync {}
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { NSApp.terminate(nil) }
+            }
+            return
+        }
+        let step = steps[index]
+        let secondClick: TimeInterval = step.1.count > 1 ? 0.04 : 0
+        playSettingsStep(name: step.0, pages: step.1, secondClick: secondClick) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                MainActor.assumeIsolated { self.playSettingsSteps(from: index + 1) }
+            }
+        }
+    }
+
+    /// Captures the settings content at the click, then at 0.08s, 0.15s, and the settled 0.5s.
+    private func playSettingsStep(name: String, pages: [SettingsView.Page], secondClick: TimeInterval, done: @escaping () -> Void) {
+        guard let window = settingsWindow, let first = pages.first else {
+            appendSettingsLog("\(name)\nno settings window\n\n")
+            done()
+            return
+        }
+        let startHeight = window.frame.height
+        let watch = SettingsFrameWatch()
+        settingsFrameWatch?.stop()
+        settingsFrameWatch = watch
+        if let view = window.contentView {
+            watch.start(on: view)
+        }
+        if pages.count > 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + secondClick) {
+                MainActor.assumeIsolated {
+                    if let next = pages.last { SettingsPageRelay.shared.select(next) }
+                }
+            }
+        }
+        for (label, delay) in [("t008", 0.08), ("t015", 0.15), ("t050", 0.50)] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated { self.captureSettings(name: "\(name)-\(label)") }
+            }
+        }
+        SettingsPageRelay.shared.select(first)
+        captureSettings(name: "\(name)-t000")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) {
+            MainActor.assumeIsolated {
+                let gaps = watch.stop()
+                let endHeight = window.frame.height
+                var line = "\(name)\n"
+                line += String(format: "height start %.2f\nheight end %.2f\n", Double(startHeight), Double(endHeight))
+                line += String(
+                    format: "settle page %@ opacity %.3f offset %.2f blur %.2f\n",
+                    SettingsPagePose.page.rawValue,
+                    SettingsPagePose.opacity,
+                    SettingsPagePose.offset,
+                    SettingsPagePose.blur
+                )
+                if gaps.isEmpty {
+                    line += "frame intervals >20ms: none\n\n"
+                } else {
+                    let list = gaps.map { String(format: "%.4f", $0) }.joined(separator: " ")
+                    line += "frame intervals >20ms: \(list)\n\n"
+                }
+                self.appendSettingsLog(line)
+                if self.settingsFrameWatch === watch { self.settingsFrameWatch = nil }
+                done()
+            }
+        }
+    }
+
+    /// `layer.render(in:)` with one flip, same path as the genie snapshot. Not `cacheDisplay`.
+    private func captureSettings(name: String) {
+        guard let window = settingsWindow, let view = window.contentView else {
+            appendSettingsLog("capture \(name) skipped: no window\n")
+            return
+        }
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let scale = max(window.backingScaleFactor, CGFloat(1))
+        guard let image = GenieAnimator.snapshotView(view, scale: scale) else {
+            appendSettingsLog("capture \(name) skipped: no image\n")
+            return
+        }
+        let url = URL(fileURLWithPath: "/tmp/tomat-settings/\(name).png")
+        // The bitmap is already a copy. Encoding stays off this turn so it does not stall the transition.
+        settingsEncodeQueue.async {
+            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+            CGImageDestinationAddImage(dest, image, nil)
+            CGImageDestinationFinalize(dest)
+        }
+    }
+
+    private func appendSettingsLog(_ text: String) {
+        guard let data = text.data(using: .utf8) else { return }
+        let url = URL(fileURLWithPath: "/tmp/tomat-settings/log.txt")
+        if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url)
         }
     }
 
@@ -1005,6 +1150,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let item = NSMenuItem()
         item.submenu = menu
         return item
+    }
+}
+
+/// Display-link gaps during one settings transition. Intervals over 20ms are logged.
+private final class SettingsFrameWatch: NSObject {
+    private var link: CADisplayLink?
+    private var previous: CFTimeInterval?
+    private var gaps: [CFTimeInterval] = []
+
+    func start(on view: NSView) {
+        stop()
+        gaps.removeAll(keepingCapacity: true)
+        previous = nil
+        let link = view.displayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() -> [CFTimeInterval] {
+        link?.invalidate()
+        link = nil
+        previous = nil
+        let found = gaps
+        gaps.removeAll(keepingCapacity: true)
+        return found
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = link.targetTimestamp
+        guard now > 1 else { return }
+        if let previous {
+            let dt = now - previous
+            if dt > 0.020 { gaps.append(dt) }
+        }
+        previous = now
     }
 }
 
