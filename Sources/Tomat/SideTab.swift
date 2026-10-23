@@ -68,6 +68,12 @@ enum SideTabOpacity {
     static func alpha(floating: Bool, pointerInside: Bool, floatOpacity: CGFloat) -> CGFloat {
         floating && !pointerInside ? floatOpacity : CGFloat(1)
     }
+
+    /// The float-on-top setting Device and Minimal use to decide whether the window fades.
+    /// "always" fades even while paused. "running" fades only while the timer is running. "never" stays solid.
+    static func opacityApplies(floatOnTop: String, timerRunning: Bool) -> Bool {
+        floatOnTop == "always" || (floatOnTop == "running" && timerRunning)
+    }
 }
 
 /// The floating mini strip hides while the edge tab is up, unless the user just opened that window.

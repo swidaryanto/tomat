@@ -162,6 +162,18 @@ final class SideTabOpacityTests: XCTestCase {
         XCTAssertEqual(SideTabOpacity.alpha(floating: true, pointerInside: true, floatOpacity: 0.6), CGFloat(1))
         XCTAssertEqual(SideTabOpacity.alpha(floating: false, pointerInside: false, floatOpacity: 0.6), CGFloat(1))
     }
+
+    /// Side tab mode never puts the main window on the floating level, so the tab must use this
+    /// predicate itself. It is the same rule that fades Device and Minimal.
+    func testOpacityAppliesMatchesTheDeviceFloatSetting() {
+        XCTAssertFalse(SideTabOpacity.opacityApplies(floatOnTop: "never", timerRunning: true))
+        XCTAssertFalse(SideTabOpacity.opacityApplies(floatOnTop: "running", timerRunning: false))
+        XCTAssertTrue(SideTabOpacity.opacityApplies(floatOnTop: "running", timerRunning: true))
+        XCTAssertTrue(SideTabOpacity.opacityApplies(floatOnTop: "always", timerRunning: false))
+        let floating = SideTabOpacity.opacityApplies(floatOnTop: "running", timerRunning: true)
+        XCTAssertEqual(SideTabOpacity.alpha(floating: floating, pointerInside: false, floatOpacity: 0.4), CGFloat(0.4))
+        XCTAssertEqual(SideTabOpacity.alpha(floating: floating, pointerInside: true, floatOpacity: 0.4), CGFloat(1))
+    }
 }
 
 /// The compact floating strip yields to the edge tab, and comes back when the tab is gone.

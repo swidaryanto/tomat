@@ -169,9 +169,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Stay on the task list. Focus layout's saved frame is the mini strip.
         let tasks: WindowLayout? = .tasks
         if WindowLayout.forced != tasks { WindowLayout.forced = .tasks }
-        // Level is about to drop to normal, which makes the shared formula report solid.
-        // Read it now, while hover still matches the window on screen.
+        // Level is about to drop to normal, which would make the window formula report solid.
+        // Read it now, while hover still matches the window on screen, and put that alpha on the tab
+        // before it is ordered in. The genie blends to this same value.
         let chrome = chromeOpacity(pointerInsideWindow: hover.inside)
+        sideTab?.setOpacity(chrome.tab, animated: false)
         mainWindow.level = .normal
         presentingExpandedList = false
         miniHeldOpen = false
@@ -747,12 +749,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         updateStatusButton()
         applyLayoutIfChanged() // focus mode: fold the list away while a focus session runs
 
-        let float = Pref.string(Pref.floatOnTop)
-        let floating = sideMode == false
+        // Side tab mode keeps the list off the floating level. The tab panel is always floating,
+        // so its fade uses opacityApplies directly inside chromeOpacity.
+        let windowFloats = sideMode == false
             && geniePhase == .idle
             && !presentingExpandedList
-            && (float == "always" || (float == "running" && timer.isRunning))
-        mainWindow.level = floating ? .floating : .normal
+            && SideTabOpacity.opacityApplies(floatOnTop: Pref.string(Pref.floatOnTop), timerRunning: timer.isRunning)
+        mainWindow.level = windowFloats ? .floating : .normal
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
         if geniePhase == .idle { applyOpacity() }
         // Session running in side-tab mode, list not held open: stay ordered out.
@@ -803,34 +806,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         applyOpacity(animated: true)
     }
 
-    /// Same alphas `applyOpacity` writes. `pointerInsideWindow` is the live hover while the
-    /// window is on screen, and false once it has been ordered out.
+    /// Same alphas `applyOpacity` writes onto the window and the side tab.
+    /// `pointerInsideWindow` is the live hover while the window is on screen, and false once it has been ordered out.
+    /// The window fades only while its level is floating. The tab panel is always floating, so it follows
+    /// `SideTabOpacity.opacityApplies` — the same float-on-top rule — even when side-tab mode holds the window at `.normal`.
     private func chromeOpacity(pointerInsideWindow: Bool) -> (window: CGFloat, tab: CGFloat) {
-        let floating = mainWindow.level == .floating
         let pref = CGFloat(Pref.double(Pref.floatOpacity))
-        let window = SideTabOpacity.alpha(floating: floating, pointerInside: pointerInsideWindow, floatOpacity: pref)
-        let tab = SideTabOpacity.alpha(floating: floating, pointerInside: sideTab?.pointerInside ?? false, floatOpacity: pref)
+        let window = SideTabOpacity.alpha(
+            floating: mainWindow.level == .floating,
+            pointerInside: pointerInsideWindow,
+            floatOpacity: pref
+        )
+        let tab = SideTabOpacity.alpha(
+            floating: SideTabOpacity.opacityApplies(floatOnTop: Pref.string(Pref.floatOnTop), timerRunning: timer.isRunning),
+            pointerInside: sideTab?.pointerInside ?? false,
+            floatOpacity: pref
+        )
         return (window, tab)
     }
 
     /// While floating over other windows the timer fades to the chosen opacity,
-    /// and turns solid again while the pointer is over it.
+    /// and turns solid again while the pointer is over it. The side tab takes the same alpha.
     private func applyOpacity(animated: Bool = false) {
         // The genie sampled both alphas when it started. Updating either mid-flight
         // makes the crossfade land on a different opacity than the tab on screen.
         guard geniePhase == .idle else { return }
-        let floating = mainWindow.level == .floating
-        let pref = CGFloat(Pref.double(Pref.floatOpacity))
-        let alpha = SideTabOpacity.alpha(floating: floating, pointerInside: hover.inside, floatOpacity: pref)
-        let tabAlpha = SideTabOpacity.alpha(floating: floating, pointerInside: sideTab?.pointerInside ?? false, floatOpacity: pref)
-        sideTab?.setOpacity(tabAlpha, animated: animated)
+        let chrome = chromeOpacity(pointerInsideWindow: hover.inside)
+        sideTab?.setOpacity(chrome.tab, animated: animated)
         // A finished hide leaves the window at alpha 0 until open.
         if Pref.showsSideTab(), miniSuppressed, !presentingExpandedList, !mainWindow.isVisible { return }
-        guard abs(mainWindow.alphaValue - alpha) > 0.001 else { return }
+        guard abs(mainWindow.alphaValue - chrome.window) > 0.001 else { return }
         if animated {
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.2; mainWindow.animator().alphaValue = alpha }
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.2; mainWindow.animator().alphaValue = chrome.window }
         } else {
-            mainWindow.alphaValue = alpha
+            mainWindow.alphaValue = chrome.window
         }
     }
 
