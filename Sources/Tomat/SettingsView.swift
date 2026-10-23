@@ -67,7 +67,7 @@ struct SettingsView: View {
 
 /// "100%" in the body font. The old 34pt frame was narrower than this, so the percent wrapped.
 enum OpacityReadout {
-    static let sliderWidth: CGFloat = 168
+    static let sliderWidth: CGFloat = 96
     static let width: CGFloat = {
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         return ceil(("100%" as NSString).size(withAttributes: [.font: font]).width) + 6
@@ -168,6 +168,8 @@ private struct GeneralSection: View {
             } label: {
                 Label("Opacity while floating", systemImage: "circle.lefthalf.filled")
                 Text("Back to solid when you hover over it.")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .disabled(floatOnTop == "never")
             Picker(selection: $miniStyle) {
