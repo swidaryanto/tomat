@@ -644,27 +644,43 @@ enum SideTabSelfTest {
                 host.safeAreaRegions = []
                 host.wantsLayer = true
                 host.layer?.backgroundColor = NSColor.clear.cgColor
-                // NSHostingView is flipped. snapshotView flips y once for a non-flipped root, so rendering
-                // the host itself turns the bitmap upside down and the line appears above the digits.
-                // A plain container matches the settings capture: one flip, upright.
-                let shell = NSView(frame: host.frame)
-                shell.wantsLayer = true
-                shell.layer?.backgroundColor = NSColor.clear.cgColor
-                host.autoresizingMask = [.width, .height]
-                shell.addSubview(host)
-                window.contentView = shell
-                host.frame = shell.bounds
-                shell.layoutSubtreeIfNeeded()
-                host.layoutSubtreeIfNeeded()
-                host.displayIgnoringOpacity(host.bounds)
-                shell.displayIgnoringOpacity(shell.bounds)
+                // The host is the window content, so its layer is actually in a window. Rendering a
+                // wrapper's layer stayed empty: the SwiftUI pixels live on this hosting layer.
+                window.contentView = host
+                host.frame = NSRect(x: 0, y: 0, width: SideTabPlacement.width, height: SideTabPlacement.height)
                 let scale = max(window.backingScaleFactor, 2)
                 let url = root.appendingPathComponent("\(theme.id)-\(state.0).png")
-                guard let image = GenieAnimator.snapshotView(shell, scale: scale) else { continue }
+                guard let image = snapshotHost(host, scale: scale) else { continue }
                 write(image, to: url)
             }
         }
         window.orderOut(nil)
+    }
+
+    /// Lay out and display the hosting view, then `layer.render(in:)` with one y-flip
+    /// (translate by the pixel height, scale y by -1) so the top of the tab is the top
+    /// row. Digits stay upright and the meter stays under them.
+    private static func snapshotHost(_ host: NSView, scale: CGFloat) -> CGImage? {
+        host.layoutSubtreeIfNeeded()
+        host.needsDisplay = true
+        host.displayIfNeeded()
+        // Offscreen SwiftUI hosts often skip displayIfNeeded. This paints the layer anyway.
+        host.displayIgnoringOpacity(host.bounds)
+        let bounds = host.bounds
+        guard bounds.width > 1, bounds.height > 1, let layer = host.layer else { return nil }
+        let safeScale = max(scale, CGFloat(1))
+        let pixelsWide = Int(ceil(Double(bounds.width * safeScale)))
+        let pixelsHigh = Int(ceil(Double(bounds.height * safeScale)))
+        guard pixelsWide > 0, pixelsHigh > 0 else { return nil }
+        guard let context = CGContext(
+            data: nil, width: pixelsWide, height: pixelsHigh, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.translateBy(x: 0, y: CGFloat(pixelsHigh))
+        context.scaleBy(x: safeScale, y: -safeScale)
+        layer.render(in: context)
+        return context.makeImage()
     }
 
     private static func write(_ image: CGImage, to url: URL) {
