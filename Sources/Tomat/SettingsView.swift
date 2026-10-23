@@ -106,7 +106,7 @@ final class SettingsPager: NSView {
         selection.choose = { [weak self] page in
             self?.show(page, animated: true)
         }
-        tabHost.sizingOptions = .standard
+        tabHost.sizingOptions = [.intrinsicContentSize]
         tabHost.frame.size.width = 480
         tabHost.layoutSubtreeIfNeeded()
         let fittedTab = tabHost.fittingSize.height
@@ -287,7 +287,7 @@ final class SettingsPager: NSView {
     /// `fittingSize` while the host still tracks its SwiftUI ideal size. Empty sizing options
     /// afterwards, so the view does not resize itself during the fade. NSHostingView has no sizeThatFits.
     private func measuredBodyHeight(_ host: SettingsPageHost, width: CGFloat) -> CGFloat {
-        host.sizingOptions = .standard
+        host.sizingOptions = [.intrinsicContentSize]
         host.frame.size.width = width
         host.layoutSubtreeIfNeeded()
         let fitted = host.fittingSize.height
