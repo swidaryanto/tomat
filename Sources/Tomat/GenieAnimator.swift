@@ -313,15 +313,11 @@ final class GenieAnimator: NSObject {
             next.add(to: .main, forMode: .common)
             next.isPaused = false
             link = next
-            Self.noteSelfTest("clock view\n")
         } else if let screen {
             let next = screen.displayLink(target: clock, selector: #selector(GenieClock.step(_:)))
             next.add(to: .main, forMode: .common)
             next.isPaused = false
             link = next
-            Self.noteSelfTest("clock screen\n")
-        } else {
-            Self.noteSelfTest("clock timer\n")
         }
         let timer = Timer(timeInterval: 1.0 / 60.0, target: clock, selector: #selector(GenieClock.pulse(_:)), userInfo: nil, repeats: true)
         RunLoop.main.add(timer, forMode: .common)

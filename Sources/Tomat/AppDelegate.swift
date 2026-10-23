@@ -41,6 +41,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var genieSelfTest: GenieSelfTest?
     /// The position self-test forces the mesh even when Reduce Motion is on.
     private var genieReduceMotionOverride: Bool?
+    /// Position and all-themes self-tests step on the app run loop. `RunLoop.run(mode: .common)` is illegal.
+    private var genieTestQueue: [String] = []
+    private var genieTestLines: [String] = []
+    private var genieThemeQueue: [Theme] = []
+    private var genieThemeLines: [String] = []
+    private var genieSavedTheme: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
@@ -360,33 +366,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         genieReduceMotionOverride = false
         let tasksLayout: WindowLayout? = .tasks
         if WindowLayout.forced != tasksLayout { WindowLayout.forced = .tasks }
-        var lines: [String] = []
-        var failed = false
-        for name in ["left", "center", "right"] {
-            let line = runGeniePosition(name)
-            lines.append(line)
-            if line.contains(" FAIL") { failed = true }
-        }
-        genieAnimator.endPositionFrames()
-        genieReduceMotionOverride = nil
-        let text = lines.joined(separator: "\n") + "\n"
-        GenieAnimator.noteSelfTest(text)
-        let root = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try? Data(text.utf8).write(to: root.appendingPathComponent("positions.txt"))
-        // Putting the name back loads the user's frame. Quitting with the name cleared
-        // would save the test position over it.
-        if mainWindow.frameAutosaveName != "TomatMain" {
-            mainWindow.setFrameAutosaveName("TomatMain")
-        }
-        if failed {
-            exit(1)
-        }
-        NSApp.terminate(nil)
+        genieTestLines = []
+        genieTestQueue = ["left", "center", "right"]
+        startNextGeniePosition()
     }
 
-    /// Place the window, press start, wait out the hide, then open. One summary line.
-    private func runGeniePosition(_ name: String) -> String {
+    /// Place the window, return to the app run loop so the display link can fire, then hide and open.
+    private func startNextGeniePosition() {
+        guard let name = genieTestQueue.first else {
+            finishGeniePositionTest()
+            return
+        }
+        genieTestQueue.removeFirst()
         settleGenieForNextTheme()
         applyLayout(animate: false)
         let screen = mainWindow.screen ?? NSScreen.main
@@ -400,41 +391,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.makeKeyAndOrderFront(nil)
         mainWindow.contentView?.layoutSubtreeIfNeeded()
         mainWindow.displayIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        // A chrome pass during that wait can put the saved origin back. The genie must start here.
-        mainWindow.setFrame(frame, display: true, animate: false)
-        mainWindow.alphaValue = CGFloat(1)
-        mainWindow.displayIfNeeded()
-        genieAnimator.beginPositionFrames(name)
-        timer.pinIdleDuration(minutes: 5)
-        timer.start()
-        if geniePhase == .idle { tuckIntoSideTab() }
-        pumpGenieUntilIdle(seconds: 2)
-        if geniePhase != .idle {
-            genieAnimator.cancel()
-            genieToken += 1
-            geniePhase = .idle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            MainActor.assumeIsolated {
+                guard let app = AppDelegate.shared else { return }
+                // A chrome pass during that wait can put the saved origin back. The genie must start here.
+                app.mainWindow.setFrame(frame, display: true, animate: false)
+                app.mainWindow.alphaValue = CGFloat(1)
+                app.mainWindow.displayIfNeeded()
+                app.genieAnimator.beginPositionFrames(name)
+                app.timer.pinIdleDuration(minutes: 5)
+                app.timer.start()
+                if app.geniePhase == .idle { app.tuckIntoSideTab() }
+                app.afterGenieIdle(seconds: 2) {
+                    if app.geniePhase != .idle {
+                        app.genieAnimator.cancel()
+                        app.genieToken += 1
+                        app.geniePhase = .idle
+                    }
+                    let hide = app.genieAnimator.consumeRunStats()
+                    app.revealFromSideTab()
+                    app.afterGenieIdle(seconds: 2) {
+                        if app.geniePhase != .idle {
+                            app.genieAnimator.cancel()
+                            app.genieToken += 1
+                            app.geniePhase = .idle
+                        }
+                        let open = app.genieAnimator.consumeRunStats()
+                        if app.mainWindow.isVisible {
+                            app.mainWindow.alphaValue = CGFloat(0)
+                            app.mainWindow.orderOut(nil)
+                        }
+                        app.genieTestLines.append(Self.geniePositionLine(name: name, hide: hide, open: open))
+                        app.startNextGeniePosition()
+                    }
+                }
+            }
         }
-        let hide = genieAnimator.consumeRunStats()
-        revealFromSideTab()
-        pumpGenieUntilIdle(seconds: 2)
-        if geniePhase != .idle {
-            genieAnimator.cancel()
-            genieToken += 1
-            geniePhase = .idle
-        }
-        let open = genieAnimator.consumeRunStats()
-        if mainWindow.isVisible {
-            mainWindow.alphaValue = CGFloat(0)
-            mainWindow.orderOut(nil)
-        }
-        return Self.geniePositionLine(name: name, hide: hide, open: open)
     }
 
-    private func pumpGenieUntilIdle(seconds: TimeInterval) {
+    private func finishGeniePositionTest() {
+        genieAnimator.endPositionFrames()
+        genieReduceMotionOverride = nil
+        let failed = genieTestLines.contains { $0.contains(" FAIL") }
+        let text = genieTestLines.joined(separator: "\n") + "\n"
+        GenieAnimator.noteSelfTest(text)
+        let root = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try? Data(text.utf8).write(to: root.appendingPathComponent("positions.txt"))
+        try? Data(text.utf8).write(to: root.appendingPathComponent("summary.txt"))
+        // Putting the name back loads the user's frame. Quitting with the name cleared
+        // would save the test position over it.
+        if mainWindow.frameAutosaveName != "TomatMain" {
+            mainWindow.setFrameAutosaveName("TomatMain")
+        }
+        if failed {
+            exit(1)
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// Come back on the app run loop until the genie is idle. Do not call `RunLoop.run`.
+    private func afterGenieIdle(seconds: TimeInterval, then: @escaping () -> Void) {
         let deadline = Date().addingTimeInterval(seconds)
-        while geniePhase != .idle && Date() < deadline {
-            _ = RunLoop.main.run(mode: .common, before: Date().addingTimeInterval(0.02))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            MainActor.assumeIsolated {
+                AppDelegate.shared?.pollGenieIdle(until: deadline, then: then)
+            }
+        }
+    }
+
+    private func pollGenieIdle(until deadline: Date, then: @escaping () -> Void) {
+        if geniePhase == .idle || Date() >= deadline {
+            then()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            MainActor.assumeIsolated {
+                AppDelegate.shared?.pollGenieIdle(until: deadline, then: then)
+            }
         }
     }
 
@@ -473,49 +507,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func runGenieAllThemesSelfTest() {
         let root = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let savedTheme = UserDefaults.standard.object(forKey: Pref.theme)
-        defer {
-            if let savedTheme {
-                UserDefaults.standard.set(savedTheme, forKey: Pref.theme)
-            } else {
-                UserDefaults.standard.removeObject(forKey: Pref.theme)
-            }
-        }
+        genieSavedTheme = UserDefaults.standard.object(forKey: Pref.theme)
         if timer.tasks.isEmpty {
             timer.useSampleTasks([TaskItem(title: "Notes", minutes: 5)])
         }
         forceSideTabInMemory()
         genieSelfTest = nil
-        var lines: [String] = []
-        for theme in Theme.all {
-            settleGenieForNextTheme()
-            timer.pinIdleDuration(minutes: 5)
-            UserDefaults.standard.set(theme.id, forKey: Pref.theme)
-            mainWindow.alphaValue = CGFloat(1)
-            mainWindow.level = .normal
-            NSApp.activate(ignoringOtherApps: true)
-            mainWindow.makeKeyAndOrderFront(nil)
-            applyLayout(animate: false)
-            mainWindow.contentView?.layoutSubtreeIfNeeded()
-            mainWindow.displayIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
-            mainWindow.displayIfNeeded()
-            _ = genieAnimator.consumeHidePlayed()
-            let control = pressThemePlayControl()
-            let deadline = Date().addingTimeInterval(2.5)
-            while geniePhase != .idle && Date() < deadline {
-                _ = RunLoop.main.run(mode: .common, before: Date().addingTimeInterval(0.05))
-            }
-            let played = genieAnimator.consumeHidePlayed()
-            let hidden = !mainWindow.isVisible
-            let tab = sideTab?.isShowing ?? false
-            lines.append(
-                "\(theme.id) control=\(control) genie=\(played ? "ran" : "skipped") window=\(hidden ? "hidden" : "visible") tab=\(tab ? "shown" : "hidden")"
-            )
+        genieThemeLines = []
+        genieThemeQueue = Theme.all
+        startNextGenieTheme()
+    }
+
+    private func startNextGenieTheme() {
+        guard let theme = genieThemeQueue.first else {
+            finishGenieAllThemes()
+            return
         }
+        genieThemeQueue.removeFirst()
         settleGenieForNextTheme()
-        let text = lines.joined(separator: "\n") + "\n"
+        timer.pinIdleDuration(minutes: 5)
+        UserDefaults.standard.set(theme.id, forKey: Pref.theme)
+        mainWindow.alphaValue = CGFloat(1)
+        mainWindow.level = .normal
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+        applyLayout(animate: false)
+        mainWindow.contentView?.layoutSubtreeIfNeeded()
+        mainWindow.displayIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            MainActor.assumeIsolated {
+                guard let app = AppDelegate.shared else { return }
+                app.mainWindow.displayIfNeeded()
+                _ = app.genieAnimator.consumeHidePlayed()
+                let control = app.pressThemePlayControl()
+                app.afterGenieIdle(seconds: 2.5) {
+                    let played = app.genieAnimator.consumeHidePlayed()
+                    let hidden = !app.mainWindow.isVisible
+                    let tab = app.sideTab?.isShowing ?? false
+                    app.genieThemeLines.append(
+                        "\(theme.id) control=\(control) genie=\(played ? "ran" : "skipped") window=\(hidden ? "hidden" : "visible") tab=\(tab ? "shown" : "hidden")"
+                    )
+                    app.startNextGenieTheme()
+                }
+            }
+        }
+    }
+
+    private func finishGenieAllThemes() {
+        settleGenieForNextTheme()
+        let text = genieThemeLines.joined(separator: "\n") + "\n"
+        let root = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try? Data(text.utf8).write(to: root.appendingPathComponent("summary.txt"))
+        if let genieSavedTheme {
+            UserDefaults.standard.set(genieSavedTheme, forKey: Pref.theme)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Pref.theme)
+        }
+        self.genieSavedTheme = nil
         NSApp.terminate(nil)
     }
 
