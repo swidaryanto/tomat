@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The edge tab is on screen only when the user left it enabled and a session is running or paused.
 enum SideTabVisibility {
@@ -175,6 +176,8 @@ final class SideTabController {
         panel.titlebarAppearsTransparent = true
 
         let host = NSHostingView(rootView: AnyView(SideTabView().environment(PomodoroTimer.shared)))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         root = SideTabRootView(frame: size, host: host)
@@ -328,9 +331,92 @@ final class SideTabRootView: NSView {
     }
 }
 
-/// Midnight edge tab: cream digits and a shrinking line, round on the left only. Colours stay fixed.
+/// How one device theme paints the edge tab. Size, corner, and progress rules stay shared.
+struct SideTabStyle {
+    enum Chrome {
+        /// Body colour only.
+        case fill
+        /// Midnight: faint speaker grain over the whole tab. The image is cached.
+        case grain
+        /// Graphite and LED: a screen set in from the body. `recessed` darkens the inner edge.
+        case screen(inset: CGFloat, screen: Color, stroke: Color?, recessed: Bool)
+    }
+
+    enum Marks {
+        case text
+        /// LED dot-matrix. `pitch` is the dot spacing; the glow is the same amber as the dots.
+        case matrix(pitch: CGFloat, glow: Color)
+        case segments
+    }
+
+    enum Meter {
+        /// 18×2pt line at 80% of this colour. Width is the time still left.
+        case line(Color)
+        /// Radio: a ~20×5pt dial. The needle sits at the remaining-time fraction.
+        case dial(glass: Color, needle: Color)
+    }
+
+    var body: Color
+    var digits: Color
+    var chrome: Chrome
+    var marks: Marks
+    var meter: Meter
+
+    static let cornerRadius: CGFloat = 12
+    /// Amber LED dots. Smaller than the device matrix: 1.5pt pitch, seven rows, about the size of 11pt type.
+    static let ledPitch: CGFloat = 1.5
+    static let ledAmber = Color(red: 1, green: 138.0 / 255, blue: 42.0 / 255) // #FF8A2A
+    static let radioNeedle = Color(red: 200.0 / 255, green: 48.0 / 255, blue: 42.0 / 255) // #C8302A
+
+    static func make(_ theme: Theme) -> SideTabStyle {
+        switch theme.id {
+        case "midnight":
+            return SideTabStyle(body: theme.frame, digits: theme.text, chrome: .grain, marks: .text, meter: .line(theme.playFace))
+        case "console":
+            return SideTabStyle(
+                body: theme.frame, digits: theme.text,
+                chrome: .screen(inset: 3, screen: theme.screen, stroke: nil, recessed: false),
+                marks: .text, meter: .line(.white)
+            )
+        case "consoleLight":
+            return SideTabStyle(
+                body: theme.frame, digits: theme.text,
+                chrome: .screen(inset: 3, screen: theme.screen, stroke: theme.screenStroke, recessed: false),
+                marks: .text, meter: .line(theme.text)
+            )
+        case "led":
+            return SideTabStyle(
+                body: theme.frame, digits: Self.ledAmber,
+                chrome: .screen(inset: 3, screen: theme.screen, stroke: nil, recessed: true),
+                marks: .matrix(pitch: ledPitch, glow: ledAmber), meter: .line(ledAmber)
+            )
+        case "radio":
+            return SideTabStyle(
+                body: theme.frame, digits: theme.text, chrome: .fill, marks: .text,
+                meter: .dial(glass: theme.screen, needle: radioNeedle)
+            )
+        default: // pocket / Stopwatch, and anything new, prints on the body
+            return SideTabStyle(body: theme.frame, digits: theme.text, chrome: .fill, marks: .segments, meter: .line(theme.text))
+        }
+    }
+}
+
+/// Left-rounded 30×60 outline. The right edge stays square so the tab sits flush on the screen.
+@MainActor
+private func sideTabShape(radius: CGFloat) -> UnevenRoundedRectangle {
+    UnevenRoundedRectangle(
+        topLeadingRadius: radius,
+        bottomLeadingRadius: radius,
+        bottomTrailingRadius: 0,
+        topTrailingRadius: 0,
+        style: .continuous
+    )
+}
+
+/// The edge tab for the selected device theme. Updates when that theme changes.
 struct SideTabView: View {
     @Environment(PomodoroTimer.self) private var timer
+    @AppStorage(Pref.theme) private var themeID = "midnight"
 
     private var kind: SideTabKind {
         SideTabKind.resolve(phase: timer.phase, running: timer.isRunning, overtime: timer.isOvertime)
@@ -340,54 +426,231 @@ struct SideTabView: View {
         SideTabClock.readout(remaining: timer.remaining, overtime: timer.overtime, isOvertime: timer.isOvertime)
     }
 
-    /// Full at the start. The line is centered, so dropping the dot lifts the digits.
+    /// Full at the start. Overtime is zero, so the line and the radio dial both hide.
     private var progress: Double {
         SideTabProgress.fraction(remaining: timer.remaining, duration: timer.duration, isOvertime: timer.isOvertime)
     }
 
     var body: some View {
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: SideTabMidnight.cornerRadius,
-            bottomLeadingRadius: SideTabMidnight.cornerRadius,
-            bottomTrailingRadius: 0,
-            topTrailingRadius: 0,
-            style: .continuous
+        SideTabFace(
+            style: SideTabStyle.make(Theme.named(themeID)),
+            minutes: readout.minutes,
+            seconds: readout.seconds,
+            fraction: progress,
+            dimmed: kind.dimmed
         )
-        VStack(spacing: 0) {
-            Text(readout.minutes)
-            Text(readout.seconds)
-                .padding(.top, 1)
-            progressLine
-                .padding(.top, 4)
-        }
-        .font(.system(size: 11, weight: .regular).monospacedDigit())
-        .foregroundStyle(SideTabMidnight.digits)
-        .opacity(kind.dimmed ? SideTabKind.pausedOpacity : 1.0)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.top, 4)
-        .padding(.bottom, 4)
-        .padding(.leading, 3)
-        .background(shape.fill(SideTabMidnight.body))
-        .overlay(shape.strokeBorder(SideTabMidnight.border, lineWidth: 1))
-        .animation(.easeOut(duration: 0.2), value: kind.dimmed)
-    }
-
-    /// 2pt cream line, rounded caps, no track. Width is the time still left; overtime draws nothing.
-    private var progressLine: some View {
-        Capsule()
-            .fill(SideTabMidnight.line)
-            .frame(width: SideTabProgress.width(fraction: progress), height: SideTabProgress.thickness)
-            .frame(width: SideTabProgress.fullWidth, height: SideTabProgress.thickness, alignment: .center)
-            .opacity(progress > 0 ? 1.0 : 0.0)
-            .animation(.linear(duration: 0.25), value: progress)
     }
 }
 
-/// Fixed Midnight colours from the mockup. Not the device theme.
-private enum SideTabMidnight {
-    static let body = Color(red: 24.0 / 255, green: 24.0 / 255, blue: 24.0 / 255)       // #181818
-    static let border = Color(red: 60.0 / 255, green: 60.0 / 255, blue: 60.0 / 255)     // #3C3C3C
-    static let digits = Color(red: 245.0 / 255, green: 228.0 / 255, blue: 186.0 / 255)  // #F5E4BA
-    static let line = digits.opacity(0.8)
-    static let cornerRadius: CGFloat = 12
+/// One painted tab. The live view and the self-test both use this, so a snapshot matches the screen.
+struct SideTabFace: View {
+    var style: SideTabStyle
+    var minutes: String
+    var seconds: String
+    /// Remaining-time fraction, 1 at the start. Zero hides the progress mark (overtime, or time's up).
+    var fraction: Double
+    var dimmed: Bool
+    /// The live tab eases. The self-test draws the settled frame on the first display.
+    var animates = true
+
+    var body: some View {
+        let shape = sideTabShape(radius: SideTabStyle.cornerRadius)
+        ZStack {
+            shape.fill(style.body)
+            chrome(shape)
+            VStack(spacing: 0) {
+                digitLine(minutes)
+                digitLine(seconds)
+                    .padding(.top, 1)
+                meter
+                    .padding(.top, 3)
+            }
+            .opacity(dimmed ? SideTabKind.pausedOpacity : 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 5)
+            .animation(animates ? .easeOut(duration: 0.2) : nil, value: dimmed)
+        }
+        .frame(width: SideTabPlacement.width, height: SideTabPlacement.height)
+        .clipShape(shape)
+    }
+
+    @ViewBuilder private func chrome(_ shape: UnevenRoundedRectangle) -> some View {
+        switch style.chrome {
+        case .fill:
+            EmptyView()
+        case .grain:
+            if let grain = SideTabTexture.midnightGrain() {
+                Image(decorative: grain, scale: 2)
+                    .frame(width: SideTabPlacement.width, height: SideTabPlacement.height)
+                    .clipShape(shape)
+            }
+        case .screen(let inset, let screen, let stroke, let recessed):
+            let inner = sideTabShape(radius: max(0, SideTabStyle.cornerRadius - inset))
+            inner.fill(screen)
+                .padding(inset)
+                .overlay {
+                    if recessed {
+                        ZStack {
+                            inner.strokeBorder(Color.black.opacity(0.55), lineWidth: 1).padding(inset)
+                            inner.strokeBorder(Color.white.opacity(0.08), lineWidth: 1).padding(inset + 1)
+                        }
+                    }
+                }
+                .overlay {
+                    if let stroke {
+                        inner.strokeBorder(stroke, lineWidth: 1).padding(inset)
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder private func digitLine(_ text: String) -> some View {
+        switch style.marks {
+        case .text:
+            Text(text)
+                .font(.system(size: 11, weight: .regular).monospacedDigit())
+                .foregroundStyle(style.digits)
+                .lineLimit(1)
+        case .matrix(let pitch, let glow):
+            DotMatrixText(text: text, pitch: pitch, color: style.digits)
+                .shadow(color: glow.opacity(0.65), radius: 1)
+        case .segments:
+            SegmentText(text: text, height: 11, color: style.digits)
+        }
+    }
+
+    @ViewBuilder private var meter: some View {
+        switch style.meter {
+        case .line(let color):
+            Capsule()
+                .fill(color.opacity(0.8))
+                .frame(width: SideTabProgress.width(fraction: fraction), height: SideTabProgress.thickness)
+                .frame(width: SideTabProgress.fullWidth, height: SideTabProgress.thickness, alignment: .center)
+                .opacity(fraction > 0 ? 1 : 0)
+                .animation(animates ? .linear(duration: 0.25) : nil, value: fraction)
+        case .dial(let glass, let needle):
+            SideTabDial(fraction: fraction, glass: glass, needle: needle)
+                .opacity(fraction > 0 ? 1 : 0)
+                .animation(animates ? .linear(duration: 0.25) : nil, value: fraction)
+        }
+    }
+}
+
+/// Tiny dial-glass window. Tick marks across the top, needle at the remaining-time fraction.
+private struct SideTabDial: View {
+    var fraction: Double
+    var glass: Color
+    var needle: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let ticks = 7
+            let span = max(1, size.width - 3)
+            for i in 0..<ticks {
+                let x = 1.5 + span * CGFloat(i) / CGFloat(ticks - 1)
+                let h: CGFloat = i % 2 == 0 ? 2.2 : 1.3
+                ctx.fill(Path(CGRect(x: x, y: 0.4, width: 0.6, height: h)), with: .color(Color(red: 0.22, green: 0.19, blue: 0.15).opacity(0.55)))
+            }
+            let x = 1.5 + span * CGFloat(min(1, max(0, fraction)))
+            ctx.fill(Path(CGRect(x: x - 0.5, y: 0.3, width: 1, height: size.height - 0.6)), with: .color(needle))
+        }
+        .frame(width: 20, height: 5)
+        .background(RoundedRectangle(cornerRadius: 1, style: .continuous).fill(glass))
+        .overlay(RoundedRectangle(cornerRadius: 1, style: .continuous).strokeBorder(Color(white: 0.62), lineWidth: 0.5))
+    }
+}
+
+/// Midnight's speaker grain, drawn once. Later ticks reuse the image.
+@MainActor
+enum SideTabTexture {
+    private static var grain: CGImage?
+    private static let scale: CGFloat = 2
+
+    static func midnightGrain() -> CGImage? {
+        if let grain { return grain }
+        let width = Int(SideTabPlacement.width * scale)
+        let height = Int(SideTabPlacement.height * scale)
+        guard width > 1, height > 1 else { return nil }
+        guard let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        var seed: UInt32 = 0x51DE7AB
+        let specks = width * height / 14
+        for _ in 0..<specks {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let x = CGFloat(seed % UInt32(width))
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let y = CGFloat(seed % UInt32(height))
+            let strong = seed % 5 == 0
+            ctx.setFillColor(NSColor.white.withAlphaComponent(strong ? 0.11 : 0.045).cgColor)
+            ctx.fill(CGRect(x: x, y: y, width: strong ? 1.4 : 1, height: strong ? 1.4 : 1))
+        }
+        // A loose grid of slightly larger holes, the speaker texture under the grain.
+        let step = Int(3.5 * scale)
+        var y = step
+        while y < height - step / 2 {
+            var x = step
+            while x < width - step / 2 {
+                ctx.setFillColor(NSColor.white.withAlphaComponent(0.07).cgColor)
+                ctx.fillEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6))
+                x += step
+            }
+            y += step
+        }
+        grain = ctx.makeImage()
+        return grain
+    }
+}
+
+/// `TOMAT_SIDETAB_SELFTEST=1`: one upright PNG per theme and state, then the caller quits.
+@MainActor
+enum SideTabSelfTest {
+    static func renderAll() {
+        let root = URL(fileURLWithPath: "/tmp/tomat-sidetab", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let window = NSWindow(
+            contentRect: NSRect(x: -4_000, y: -4_000, width: SideTabPlacement.width, height: SideTabPlacement.height),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.orderFrontRegardless()
+        let states: [(String, String, String, Double, Bool)] = [
+            ("running", "18", "24", 0.62, false),
+            ("paused", "18", "24", 0.62, true),
+            ("overtime", "02", "05", 0, false),
+        ]
+        for theme in Theme.all {
+            for state in states {
+                let face = SideTabFace(
+                    style: SideTabStyle.make(theme),
+                    minutes: state.1, seconds: state.2, fraction: state.3, dimmed: state.4, animates: false
+                )
+                let host = NSHostingView(rootView: face)
+                host.frame = NSRect(x: 0, y: 0, width: SideTabPlacement.width, height: SideTabPlacement.height)
+                host.sizingOptions = []
+                host.safeAreaRegions = []
+                host.wantsLayer = true
+                host.layer?.backgroundColor = NSColor.clear.cgColor
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                host.displayIgnoringOpacity(host.bounds)
+                let scale = max(window.backingScaleFactor, 2)
+                let url = root.appendingPathComponent("\(theme.id)-\(state.0).png")
+                guard let image = GenieAnimator.snapshotView(host, scale: scale) else { continue }
+                write(image, to: url)
+            }
+        }
+        window.orderOut(nil)
+    }
+
+    private static func write(_ image: CGImage, to url: URL) {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+    }
 }

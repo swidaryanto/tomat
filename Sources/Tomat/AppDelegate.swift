@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         showMain()
         scheduleGenieSelfTestIfRequested()
         scheduleSettingsSelfTestIfRequested()
+        scheduleSideTabSelfTestIfRequested()
 
         #if DEV_TOOLS
         if ProcessInfo.processInfo.environment["TOMAT_DEBUG_CHROME"] != nil {
@@ -342,10 +343,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// `TOMAT_SIDETAB_SELFTEST=1`: paint the edge tab for every theme and state, then quit.
+    /// Skipped when a genie diagnostic launch is already going to quit the process.
+    private func scheduleSideTabSelfTestIfRequested() {
+        guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] == "1" else { return }
+        guard !GenieAnimator.diagnosticsEnabled else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            MainActor.assumeIsolated {
+                SideTabSelfTest.renderAll()
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     /// `TOMAT_SETTINGS_SELFTEST=1`: open Settings, run every tab change, write frames, quit.
     /// Skipped when a genie diagnostic launch is already going to quit the process.
     private func scheduleSettingsSelfTestIfRequested() {
         guard ProcessInfo.processInfo.environment["TOMAT_SETTINGS_SELFTEST"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] != "1" else { return }
         guard !GenieAnimator.diagnosticsEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             MainActor.assumeIsolated { AppDelegate.shared?.runSettingsSelfTest() }
