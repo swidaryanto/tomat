@@ -83,6 +83,7 @@ final class SettingsPager: NSView {
     private var motionToken = 0
     private var didPlace = false
 
+    @MainActor
     init(timer: PomodoroTimer, topInset: CGFloat) {
         let selection = SettingsSelection()
         self.selection = selection
@@ -171,7 +172,7 @@ final class SettingsPager: NSView {
             if show {
                 host.displayIfNeeded()
             } else {
-                host.displayIgnoringOpacity()
+                host.displayIgnoringOpacity(host.bounds)
             }
         }
     }
@@ -275,6 +276,7 @@ final class SettingsPager: NSView {
         }
     }
 
+    @MainActor
     private func buildPages(timer: PomodoroTimer) {
         // Images first, so the Themes host's first layout never builds a live clock.
         ThemePreviewCache.prepare(timer: timer)
@@ -660,6 +662,8 @@ private struct ChimeSection: View {
 
 /// One still image per theme, drawn when the settings window is created. The page shows these,
 /// not a live `DeviceView`, so opening Themes does not build the clocks again.
+/// `ImageRenderer` and `GenieAnimator.snapshotView` are main-actor.
+@MainActor
 private enum ThemePreviewCache {
     static let renderWidth: CGFloat = 320
     private static var images: [String: NSImage] = [:]
@@ -700,7 +704,7 @@ private enum ThemePreviewCache {
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        host.displayIgnoringOpacity()
+        host.displayIgnoringOpacity(host.bounds)
         guard let cg = GenieAnimator.snapshotView(host, scale: scale) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: renderWidth, height: height))
     }
