@@ -1,7 +1,7 @@
 import CoreGraphics
 
 /// One corner of the genie triangle strip. `u` runs left to right across the window image.
-/// `v` is 0 at the top of that image and 1 at the bottom, matching a top-row-first texture.
+/// `v` is 0 at the top of that image and 1 at the bottom. The shader flips it on sample.
 struct GenieVertex: Equatable {
     var x: CGFloat
     var y: CGFloat
@@ -27,67 +27,20 @@ enum GenieMesh {
             return flat(rect: window, columns: count)
         }
 
-        let gap = tab.minX - window.maxX
-        let funnel = min(CGFloat(600), window.width * CGFloat(1.5))
-        let preTotal = gap > window.width * CGFloat(2.5) ? max(CGFloat(0), gap - funnel) : CGFloat(0)
-        let pre = easeInCubic(progress) * preTotal
-        let slide = easeInCubic(clamp((progress - CGFloat(0.25)) / CGFloat(0.75), 0, 1))
-        // `+ tab.width` carries the window past its own right edge into the tab, so t = 1
-        // takes the compress branch instead of staying a flat rect beside the tab.
-        let travel = slide * (tab.minX - (window.minX + pre) + tab.width)
-        let nearX = window.maxX + pre
-        let bend = smoothstep(clamp(progress / CGFloat(0.45), 0, 1))
-        let top0 = window.maxY
-        let bot0 = window.minY
-        let tabTop = tab.maxY
-        let tabBot = tab.minY
-        let bentTop = lerp(top0, tabTop, bend)
-        let bentBot = lerp(bot0, tabBot, bend)
-        let depth = max(tab.width, CGFloat(0.001))
-        let maxHeight = window.height * CGFloat(1.5)
-        let maxWidth = (window.width / n) * CGFloat(1.5)
-
+        // Same two phases as the dock genie. The bend eases out over t = 0...0.45 and starts
+        // at the right edge (the far edge lags by up to 0.10). The slide eases in over a window
+        // inside t = 0.3...1, and columns nearer the tab start and finish it sooner. The curve
+        // is not gated on x, so the right side bows toward the tab before the body moves.
         var edges: [(x: CGFloat, top: CGFloat, bottom: CGFloat, u: CGFloat)] = []
         edges.reserveCapacity(count + 1)
         for index in 0...count {
             let u = CGFloat(index) / n
-            var x = window.minX + u * window.width + pre + travel
-            var top = top0
-            var bottom = bot0
-            if x <= nearX && x <= tab.minX {
-                top = top0
-                bottom = bot0
-            } else if x <= tab.minX && nearX < tab.minX {
-                top = bezierY(atX: x, from: nearX, fromY: top0, to: tab.minX, toY: bentTop)
-                bottom = bezierY(atX: x, from: nearX, fromY: bot0, to: tab.minX, toY: bentBot)
-            } else {
-                let packed = tab.minX + (x - tab.minX) * depth / max(window.width, CGFloat(0.001))
-                x = clamp(packed, tab.minX, tab.maxX)
-                top = tabTop
-                bottom = tabBot
-            }
-            if top - bottom > maxHeight {
-                let mid = (top + bottom) / 2
-                top = mid + maxHeight / 2
-                bottom = mid - maxHeight / 2
-            }
-            if top < bottom {
-                let swap = top
-                top = bottom
-                bottom = swap
-            }
-            edges.append((x, top, bottom, u))
+            let sample = edge(u: u, t: progress, window: window, tab: tab)
+            edges.append((sample.x, sample.top, sample.bottom, u))
         }
-        // A column that jumps backward folds the strip into a white shard. Keep x monotonic,
-        // and don't let one column stretch past 1.5× its share of the window.
-        if maxWidth > 0 {
-            for index in 1..<edges.count {
-                if edges[index].x < edges[index - 1].x {
-                    edges[index].x = edges[index - 1].x
-                } else if edges[index].x > edges[index - 1].x + maxWidth {
-                    edges[index].x = edges[index - 1].x + maxWidth
-                }
-            }
+        // A column that jumps backward folds the strip into a white shard. Keep x monotonic.
+        for index in 1..<edges.count where edges[index].x < edges[index - 1].x {
+            edges[index].x = edges[index - 1].x
         }
 
         var result: [GenieVertex] = []
@@ -140,43 +93,99 @@ enum GenieMesh {
         return result
     }
 
-    /// Cubic from `(from, fromY)` to `(to, toY)` with both controls on the midpoint x, so the
-    /// curve leaves the window horizontally and arrives at the tab horizontally. Three Newton steps.
-    private static func bezierY(atX x: CGFloat, from ax: CGFloat, fromY ay: CGFloat, to bx: CGFloat, toY by: CGFloat) -> CGFloat {
-        let span = bx - ax
-        if span <= CGFloat(0.0001) { return ay }
-        let midX = (ax + bx) / 2
-        var u = clamp((x - ax) / span, 0, 1)
-        for _ in 0..<3 {
-            let point = cubic(u, ax: ax, ay: ay, midX: midX, bx: bx, by: by)
-            let slope = cubicSlopeX(u, ax: ax, midX: midX, bx: bx)
-            if slope.magnitude < CGFloat(0.0000001) { break }
-            u = clamp(u + (x - point.x) / slope, 0, 1)
+    /// One column edge. `u` is 0 at the far (left) edge and 1 next to the tab.
+    private static func edge(u: CGFloat, t: CGFloat, window: CGRect, tab: CGRect) -> (x: CGFloat, top: CGFloat, bottom: CGFloat) {
+        let uu = clamp(u, 0, 1)
+        let srcX = window.minX + uu * window.width
+        let dstX = tab.minX + uu * tab.width
+        let midX = lerp(srcX, dstX, smoothstep(uu) * CGFloat(0.4))
+        let x = mix(u: uu, t: t, from: srcX, mid: midX, to: dstX)
+
+        let bowed = smoothstep(uu)
+        let midH = lerp(window.height, tab.height, bowed)
+        let height = max(mix(u: uu, t: t, from: window.height, mid: midH, to: tab.height), CGFloat(0.5))
+        let midY = lerp(window.midY, tab.midY, bowed)
+        let y = mix(u: uu, t: t, from: window.midY, mid: midY, to: tab.midY)
+        return (x, y + height / 2, y - height / 2)
+    }
+
+    /// Bend, then slide, with the two overlapping.
+    private static func mix(u: CGFloat, t: CGFloat, from a: CGFloat, mid: CGFloat, to b: CGFloat) -> CGFloat {
+        if t <= 0 { return a }
+        if t >= 1 { return b }
+        let bent = lerp(a, mid, bendAmount(u: u, t: t))
+        return lerp(bent, b, slideAmount(u: u, t: t))
+    }
+
+    /// Ease-out over roughly t = 0...0.45. The far edge lags a little so the bend pours toward the tab.
+    private static func bendAmount(u: CGFloat, t: CGFloat) -> CGFloat {
+        let distance = CGFloat(1) - clamp(u, 0, 1)
+        let start = distance * CGFloat(0.10)
+        return easeOutBend(segment(t, from: start, to: CGFloat(0.45)))
+    }
+
+    /// Ease-in over a window inside t = 0.3...1. Near the tab the window is earlier and shorter.
+    private static func slideAmount(u: CGFloat, t: CGFloat) -> CGFloat {
+        let distance = CGFloat(1) - clamp(u, 0, 1)
+        let start = CGFloat(0.30) + distance * CGFloat(0.12)
+        let end = CGFloat(0.82) + distance * CGFloat(0.18)
+        return easeInTravel(segment(t, from: start, to: end))
+    }
+
+    private static func segment(_ t: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+        let span = end - start
+        if span <= CGFloat(0.0001) { return t >= end ? 1 : 0 }
+        if t <= start { return 0 }
+        if t >= end { return 1 }
+        return (t - start) / span
+    }
+
+    /// Bend: fast at first, then it settles. cubic-bezier(0.16, 1, 0.3, 1).
+    private static func easeOutBend(_ x: CGFloat) -> CGFloat {
+        unitBezier(x, x1: 0.16, y1: 1, x2: 0.3, y2: 1)
+    }
+
+    /// Slide into the tab: slow, then it accelerates. cubic-bezier(0.55, 0, 0.85, 0.35).
+    private static func easeInTravel(_ x: CGFloat) -> CGFloat {
+        unitBezier(x, x1: 0.55, y1: 0, x2: 0.85, y2: 0.35)
+    }
+
+    private static func unitBezier(_ x: CGFloat, x1: CGFloat, y1: CGFloat, x2: CGFloat, y2: CGFloat) -> CGFloat {
+        if x <= 0 { return 0 }
+        if x >= 1 { return 1 }
+        var t = x
+        for _ in 0..<8 {
+            let delta = bezier(t, c1: x1, c2: x2) - x
+            if delta.magnitude < CGFloat(0.0001) { break }
+            let slope = bezierSlope(t, c1: x1, c2: x2)
+            if slope.magnitude < CGFloat(0.000001) { break }
+            t = min(CGFloat(1), max(CGFloat(0), t - delta / slope))
         }
-        return cubic(u, ax: ax, ay: ay, midX: midX, bx: bx, by: by).y
+        if (bezier(t, c1: x1, c2: x2) - x).magnitude > CGFloat(0.001) {
+            var lo = CGFloat(0)
+            var hi = CGFloat(1)
+            for _ in 0..<16 {
+                let mid = (lo + hi) / 2
+                if bezier(mid, c1: x1, c2: x2) < x { lo = mid } else { hi = mid }
+            }
+            t = (lo + hi) / 2
+        }
+        return bezier(t, c1: y1, c2: y2)
     }
 
-    private static func cubic(_ u: CGFloat, ax: CGFloat, ay: CGFloat, midX: CGFloat, bx: CGFloat, by: CGFloat) -> (x: CGFloat, y: CGFloat) {
-        let o = 1 - u
-        let x = o * o * o * ax + 3 * o * o * u * midX + 3 * o * u * u * midX + u * u * u * bx
-        let y = o * o * o * ay + 3 * o * o * u * ay + 3 * o * u * u * by + u * u * u * by
-        return (x, y)
+    private static func bezier(_ t: CGFloat, c1: CGFloat, c2: CGFloat) -> CGFloat {
+        let u = CGFloat(1) - t
+        return (3 * u * u * t * c1) + (3 * u * t * t * c2) + (t * t * t)
     }
 
-    private static func cubicSlopeX(_ u: CGFloat, ax: CGFloat, midX: CGFloat, bx: CGFloat) -> CGFloat {
-        // Both control points share midX, so the middle term of the cubic derivative is 0.
-        let o = 1 - u
-        return 3 * o * o * (midX - ax) + 3 * u * u * (bx - midX)
+    private static func bezierSlope(_ t: CGFloat, c1: CGFloat, c2: CGFloat) -> CGFloat {
+        let u = CGFloat(1) - t
+        return (3 * u * u * c1) + (6 * u * t * (c2 - c1)) + (3 * t * t * (CGFloat(1) - c2))
     }
 
     private static func smoothstep(_ t: CGFloat) -> CGFloat {
         let x = clamp(t, 0, 1)
         return x * x * (3 - 2 * x)
-    }
-
-    private static func easeInCubic(_ t: CGFloat) -> CGFloat {
-        let x = clamp(t, 0, 1)
-        return x * x * x
     }
 
     private static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {

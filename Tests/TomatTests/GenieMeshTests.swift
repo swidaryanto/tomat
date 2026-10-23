@@ -77,6 +77,36 @@ final class GenieMeshTests: XCTestCase {
         }
     }
 
+    func testRightSideBendsEarly() {
+        let window = CGRect(x: 40, y: 520, width: 480, height: 300)
+        let columns = GenieMesh.columnCount(forWindowWidth: window.width)
+        // t ≈ 0.05: the right edge has started toward the tab. The left edge is still the window.
+        let early = GenieMesh.vertices(window: window, tab: tab, t: 0.05)
+        let earlyRightTop = early[columns * 2 + 1]
+        let earlyRightBottom = early[columns * 2]
+        XCTAssertEqual(early[1].y - early[0].y, window.height, accuracy: 1)
+        XCTAssertEqual(early[0].x, window.minX, accuracy: 1)
+        XCTAssertLessThan(earlyRightTop.y - earlyRightBottom.y, window.height * 0.85)
+        XCTAssertGreaterThan(earlyRightBottom.x, window.maxX + 20)
+
+        let vertices = GenieMesh.vertices(window: window, tab: tab, t: 0.25)
+        let leftHeight = vertices[1].y - vertices[0].y
+        let rightTop = vertices[columns * 2 + 1]
+        let rightBottom = vertices[columns * 2]
+        XCTAssertEqual(leftHeight, window.height, accuracy: 1)
+        XCTAssertLessThan(rightTop.y - rightBottom.y, window.height * 0.75)
+        XCTAssertGreaterThan(rightBottom.x, window.maxX + 20)
+
+        // Halfway: the right side is bowed, and the body has not yet jumped into the tab.
+        let mid = GenieMesh.vertices(window: window, tab: tab, t: 0.5)
+        let midRightTop = mid[columns * 2 + 1]
+        let midRightBottom = mid[columns * 2]
+        XCTAssertLessThan(midRightTop.y - midRightBottom.y, window.height * 0.75)
+        XCTAssertGreaterThan(midRightBottom.x, window.maxX + 20)
+        XCTAssertLessThan(midRightBottom.x, tab.minX - 20)
+        XCTAssertLessThan(mid[0].x, window.minX + window.width * 0.25)
+    }
+
     func testMeanXMovesTowardTheTab() {
         // The tab is on the right. Left, center, and right windows all travel that way.
         let placed = [

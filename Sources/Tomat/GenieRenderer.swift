@@ -227,8 +227,8 @@ final class GenieRenderer {
         }
     }
 
-    /// CGContext memory is bottom-up. Flip while drawing so byte 0 is the top row, which is
-    /// what a Metal texture samples at v = 0.
+    /// Packs the snapshot into RGBA8. The translate below flips the context, but the Mac frames
+    /// still drew the Cocoa bottom row at the top of the mesh. The shader samples `1 - v`.
     private static func topDownRGBA(_ image: CGImage) -> (bytes: Data, width: Int, height: Int)? {
         let width = image.width
         let height = image.height
@@ -388,7 +388,7 @@ final class GenieRenderer {
     }
 
     /// Positive NDC y is up, and the view's origin is the bottom left, so a point maps straight
-    /// through. The texture's v = 0 is its top row.
+    /// through. Mesh v = 0 is the top of the window; the shader flips it for the bitmap.
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -413,7 +413,9 @@ final class GenieRenderer {
         float2 ndc = float2(in.x / size.x, in.y / size.y) * 2.0 - 1.0;
         GenieOut out;
         out.position = float4(ndc, 0.0, 1.0);
-        out.uv = float2(in.u, in.v);
+        // Mesh v=0 is the top of the window. The uploaded bitmap's first row is the Cocoa
+        // bottom, so sample the other end or the digits draw upside down.
+        out.uv = float2(in.u, 1.0 - in.v);
         return out;
     }
 
