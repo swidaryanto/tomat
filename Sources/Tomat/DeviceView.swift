@@ -467,10 +467,16 @@ private struct ScreenContent: View {
 
     /// Gap between the overtime label, the digits, and the discard/include row.
     private static let overtimeSpacing: CGFloat = 6
+    /// Radio's screen is short. A tighter gap keeps the pills above the speaker grille.
+    private static let radioOvertimeSpacing: CGFloat = 4
     /// Gap between discard and include.
     private static let overtimeButtonSpacing: CGFloat = 8
     /// Buttons stay at least this far above the screen's bottom edge.
     private static let overtimeBottomInset: CGFloat = 10
+    /// Radio: just enough air that the pill shadow stays off the grille.
+    private static let radioOvertimeBottomInset: CGFloat = 4
+    private static let pillHeight: CGFloat = 26
+    private static let radioPillHeight: CGFloat = 22
 
     private func content(scale k: CGFloat, height: CGFloat) -> some View {
         let clockSize = self.clockSize * k
@@ -520,7 +526,7 @@ private struct ScreenContent: View {
                 if !radioKeys { Spacer(minLength: 0) }
             }
         }
-        .padding(.bottom, showOvertime ? Self.overtimeBottomInset : 0)
+        .padding(.bottom, showOvertime ? (radioKeys ? Self.radioOvertimeBottomInset : Self.overtimeBottomInset) : 0)
         .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 3 : 0)
         .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
     }
@@ -549,7 +555,7 @@ private struct ScreenContent: View {
 
     /// Speaker + "overtime", the same digits as the running clock, then discard / include.
     private func overtimeBlock(clockSize: CGFloat) -> some View {
-        VStack(alignment: leading ? .leading : .center, spacing: Self.overtimeSpacing) {
+        VStack(alignment: leading ? .leading : .center, spacing: radioKeys ? Self.radioOvertimeSpacing : Self.overtimeSpacing) {
             HStack(spacing: 5) {
                 Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue)
                 Text("overtime")
@@ -557,15 +563,31 @@ private struct ScreenContent: View {
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(theme.dim)
 
-            clockRow(ClockText(text: formatClock(timer.overtime),
-                               digits: theme.digits,
-                               size: clockSize, color: theme.text),
-                     floatControls: true)
+            overtimeClock(size: clockSize)
 
             HStack(spacing: Self.overtimeButtonSpacing) {
-                Pill(title: "discard", theme: theme) { timer.finish(includeOvertime: false) }
-                Pill(title: "include", theme: theme) { timer.finish(includeOvertime: true) }
+                Pill(title: "discard", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
+                    timer.finish(includeOvertime: false)
+                }
+                Pill(title: "include", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
+                    timer.finish(includeOvertime: true)
+                }
             }
+        }
+    }
+
+    /// Radio lays the sans clock out at its glyph height. The font size stays the running
+    /// size; the extra line box was pushing the pills down into the speaker grille.
+    @ViewBuilder
+    private func overtimeClock(size clockSize: CGFloat) -> some View {
+        let row = clockRow(ClockText(text: formatClock(timer.overtime),
+                                     digits: theme.digits,
+                                     size: clockSize, color: theme.text),
+                           floatControls: true)
+        if radioKeys {
+            row.frame(height: clockSize * overtimeDigitFactor)
+        } else {
+            row
         }
     }
 
@@ -862,18 +884,20 @@ private struct TickMarks: View {
 private struct Pill: View {
     let title: String
     let theme: Theme
+    var height: CGFloat = 26
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
         }
-        .buttonStyle(OvertimePillStyle(dark: theme.isDark))
+        .buttonStyle(OvertimePillStyle(dark: theme.isDark, height: height))
     }
 }
 
 private struct OvertimePillStyle: ButtonStyle {
     let dark: Bool
+    var height: CGFloat = 26
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
@@ -900,13 +924,13 @@ private struct OvertimePillStyle: ButtonStyle {
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(label)
             .padding(.horizontal, 14)
-            .frame(height: 26)
-            .background(
+            .frame(height: height)
+            .background {
                 Capsule()
                     .fill(LinearGradient(colors: [fillTop, fillBottom], startPoint: .top, endPoint: .bottom))
                     .overlay(Capsule().strokeBorder(border, lineWidth: 1))
-            )
-            .shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
+                    .shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
+            }
             .scaleEffect((pressed && !reduceMotion) ? 0.97 : 1)
             .contentShape(Capsule())
             .animation(.easeOut(duration: 0.15), value: pressed)
@@ -1548,27 +1572,20 @@ enum MainSelfTest {
         window.orderOut(nil)
     }
 
-    /// Lay out and display, then one y-flip so the top of the device is the top of the image.
+    /// AppKit caches the view into a bitmap that is already upright. A layer render plus a
+    /// y-flip was turning the pill labels upside down while the rest of the device stayed put.
     private static func snapshot(_ host: NSView, scale: CGFloat) -> CGImage? {
         host.layoutSubtreeIfNeeded()
         host.needsDisplay = true
         host.displayIfNeeded()
         host.displayIgnoringOpacity(host.bounds)
         let bounds = host.bounds
-        guard bounds.width > 1, bounds.height > 1, let layer = host.layer else { return nil }
         let safeScale = max(scale, CGFloat(1))
-        let pixelsWide = Int(ceil(Double(bounds.width * safeScale)))
-        let pixelsHigh = Int(ceil(Double(bounds.height * safeScale)))
-        guard pixelsWide > 0, pixelsHigh > 0 else { return nil }
-        guard let context = CGContext(
-            data: nil, width: pixelsWide, height: pixelsHigh, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        context.translateBy(x: 0, y: CGFloat(pixelsHigh))
-        context.scaleBy(x: safeScale, y: -safeScale)
-        layer.render(in: context)
-        return context.makeImage()
+        guard bounds.width * safeScale > 1, bounds.height * safeScale > 1 else { return nil }
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        guard rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return nil }
+        host.cacheDisplay(in: bounds, to: rep)
+        return rep.cgImage
     }
 
     private static func write(_ image: CGImage, to url: URL) {
