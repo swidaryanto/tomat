@@ -488,9 +488,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return
         }
         if animate {
+            // Same duration and curve as the page slide. A later click starts a new group,
+            // which retargets this frame instead of queueing a second resize.
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.25
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.duration = SettingsPageMotion.duration
+                context.timingFunction = SettingsPageMotion.timingFunction
                 context.allowsImplicitAnimation = false
                 window.animator().setFrame(frame, display: true)
             }

@@ -1,6 +1,26 @@
 import AppKit
+import QuartzCore
 import ServiceManagement
 import SwiftUI
+
+/// One motion for every Settings tab change. Content, the sliding pill, and the window frame all read these.
+enum SettingsPageMotion {
+    /// Strong ease-out. Fast at the start, settled at the end. Not ease-in, not linear.
+    static let curve = (x1: 0.23, y1: 1.0, x2: 0.32, y2: 1.0)
+    static let duration: TimeInterval = 0.22
+    static let reduceDuration: TimeInterval = 0.12
+    /// Same distance for an adjacent tab and for a skip. Direction comes from the index, not the distance.
+    static let offset: CGFloat = 10
+    static let blur: CGFloat = 3
+
+    static func animation(reduceMotion: Bool) -> Animation {
+        .timingCurve(curve.x1, curve.y1, curve.x2, curve.y2, duration: reduceMotion ? reduceDuration : duration)
+    }
+
+    static var timingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
+    }
+}
 
 /// A segmented switch between three short pages, and the page underneath.
 /// The window shows "Tomat Settings" in its (transparent) title bar, so there's no header here.
@@ -8,6 +28,13 @@ struct SettingsView: View {
     enum Page: String, CaseIterable, Identifiable {
         case general = "General", sounds = "Sounds", themes = "Themes"
         var id: String { rawValue }
+        var index: Int {
+            switch self {
+            case .general: return 0
+            case .sounds: return 1
+            case .themes: return 2
+            }
+        }
     }
 
     @State private var page: Page
@@ -17,6 +44,8 @@ struct SettingsView: View {
     var fillsWindow: Bool
     /// Called when the user changes page, so the window can match that page's height.
     var onPage: (Page) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     init(page: Page = .general, topInset: CGFloat = 0, fillsWindow: Bool = true, onPage: @escaping (Page) -> Void = { _ in }) {
         _page = State(initialValue: page)
         self.topInset = topInset
@@ -31,15 +60,9 @@ struct SettingsView: View {
                 .padding(.top, 6) // just under the title bar
                 .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
 
-            ZStack(alignment: .top) {
-                // Opacity only while a tab click is inside withAnimation. The first
-                // insert has no animation, so it cannot come up at alpha 0.
-                pageBody
-                    .id(page)
-                    .transition(.opacity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: fillsWindow ? .infinity : nil, alignment: .top)
-            .clipped()
+            pageLayer
+                .frame(maxWidth: .infinity, maxHeight: fillsWindow ? .infinity : nil, alignment: .top)
+                .clipped()
         }
         .frame(width: 480, alignment: .top)
         .padding(.top, topInset)
@@ -51,7 +74,40 @@ struct SettingsView: View {
         .onChange(of: page) { _, new in onPage(new) }
     }
 
-    @ViewBuilder private var pageBody: some View {
+    /// Live window keeps every page mounted so a click mid-animation retargets offset and opacity.
+    /// Measurement renders one page, so the fitting height stays that page's own height.
+    @ViewBuilder private var pageLayer: some View {
+        if fillsWindow {
+            ZStack(alignment: .top) {
+                ForEach(Page.allCases) { candidate in
+                    pageBody(candidate)
+                        .compositingGroup()
+                        .blur(radius: pageBlur(candidate))
+                        .offset(x: pageShift(candidate))
+                        .opacity(candidate == page ? 1 : 0)
+                        .allowsHitTesting(candidate == page)
+                        .accessibilityHidden(candidate != page)
+                }
+            }
+            .animation(SettingsPageMotion.animation(reduceMotion: reduceMotion), value: page)
+        } else {
+            pageBody(page)
+        }
+    }
+
+    /// Pages on the right sit 10pt right; pages on the left sit 10pt left. The current page sits at 0.
+    /// Skipping a tab uses that same 10pt, not a multiple of the gap.
+    private func pageShift(_ candidate: Page) -> CGFloat {
+        guard !reduceMotion, candidate != page else { return 0 }
+        return candidate.index > page.index ? SettingsPageMotion.offset : -SettingsPageMotion.offset
+    }
+
+    private func pageBlur(_ candidate: Page) -> CGFloat {
+        guard !reduceMotion, candidate != page else { return 0 }
+        return SettingsPageMotion.blur
+    }
+
+    @ViewBuilder private func pageBody(_ page: Page) -> some View {
         switch page {
         case .general:
             SettingsForm { GeneralSection(); TimerSection() }
@@ -79,42 +135,53 @@ private struct PageTabs: View {
     @Binding var selection: SettingsView.Page
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func select(_ page: SettingsView.Page) {
-        guard page != selection else { return }
-        let animation: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.25)
-        withAnimation(animation) { selection = page }
-    }
-
     var body: some View {
         let pages = SettingsView.Page.allCases
         HStack(spacing: 0) {
-            ForEach(Array(pages.enumerated()), id: \.element) { i, page in
+            ForEach(pages) { page in
                 let selected = page == selection
-                // Hairline between two unselected tabs only.
-                if i > 0 {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.15))
-                        .frame(width: 1, height: 14)
-                        .opacity(selected || pages[i - 1] == selection ? 0 : 1)
-                }
-                Button { select(page) } label: {
+                Button {
+                    guard page != selection else { return }
+                    selection = page
+                } label: {
                     Text(page.rawValue)
                         .font(.system(size: 13))
                         .foregroundStyle(selected ? Color.white : Color.primary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(selected ? Color.accentColor : .clear)
-                        )
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .frame(height: 24)
+        .background { tabChrome(pages: pages) }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .animation(SettingsPageMotion.animation(reduceMotion: reduceMotion), value: selection)
+    }
+
+    /// Sliding accent pill and the hairlines behind it. The control itself does not move.
+    private func tabChrome(pages: [SettingsView.Page]) -> some View {
+        GeometryReader { geo in
+            let segment = geo.size.width / CGFloat(pages.count)
+            ZStack(alignment: .leading) {
+                ForEach(1..<pages.count, id: \.self) { i in
+                    let covered = pages[i - 1] == selection || pages[i] == selection
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.15))
+                        .frame(width: 1, height: 14)
+                        .opacity(covered ? 0 : 1)
+                        .frame(maxHeight: .infinity)
+                        .offset(x: segment * CGFloat(i) - 0.5)
+                }
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.accentColor)
+                    .frame(width: segment, height: geo.size.height)
+                    .offset(x: segment * CGFloat(selection.index))
+            }
+        }
     }
 }
 
