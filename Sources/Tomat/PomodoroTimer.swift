@@ -207,6 +207,17 @@ final class PomodoroTimer {
         now = Date()
     }
 
+    /// Pins the clock for `TOMAT_MAIN_SELFTEST`. Does not start the ticker or save tasks.
+    func pose(duration: TimeInterval, elapsed: TimeInterval, running: Bool, label: String) {
+        stopTicker()
+        self.duration = max(duration, 1)
+        self.label = label
+        now = Date()
+        banked = max(0, elapsed)
+        segmentStart = running ? now : nil
+        lastOvertimeMinute = 1
+    }
+
     // MARK: - Tasks
 
     func setLabel(_ text: String) {

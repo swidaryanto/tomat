@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         scheduleGenieSelfTestIfRequested()
         scheduleSettingsSelfTestIfRequested()
         scheduleSideTabSelfTestIfRequested()
+        scheduleMainSelfTestIfRequested()
 
         #if DEV_TOOLS
         if ProcessInfo.processInfo.environment["TOMAT_DEBUG_CHROME"] != nil {
@@ -347,10 +348,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Skipped when a genie diagnostic launch is already going to quit the process.
     private func scheduleSideTabSelfTestIfRequested() {
         guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_MAIN_SELFTEST"] != "1" else { return }
         guard !GenieAnimator.diagnosticsEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             MainActor.assumeIsolated {
                 SideTabSelfTest.renderAll()
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    /// `TOMAT_MAIN_SELFTEST=1`: paint the device for every theme in running, paused, and overtime, then quit.
+    private func scheduleMainSelfTestIfRequested() {
+        guard ProcessInfo.processInfo.environment["TOMAT_MAIN_SELFTEST"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] != "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_SETTINGS_SELFTEST"] != "1" else { return }
+        guard !GenieAnimator.diagnosticsEnabled else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            MainActor.assumeIsolated {
+                MainSelfTest.renderAll()
                 NSApp.terminate(nil)
             }
         }
@@ -361,6 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func scheduleSettingsSelfTestIfRequested() {
         guard ProcessInfo.processInfo.environment["TOMAT_SETTINGS_SELFTEST"] == "1" else { return }
         guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] != "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_MAIN_SELFTEST"] != "1" else { return }
         guard !GenieAnimator.diagnosticsEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             MainActor.assumeIsolated { AppDelegate.shared?.runSettingsSelfTest() }

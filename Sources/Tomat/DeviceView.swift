@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Written out by hand: the @Entry shortcut is a macro, and macro plugins only ship with Xcode.
 private struct ThemePreviewKey: EnvironmentKey { static let defaultValue = false }
@@ -444,7 +445,7 @@ private struct ScreenContent: View {
 
     var body: some View {
         GeometryReader { geo in
-            content(scale: scale(for: geo.size))
+            content(scale: scale(for: geo.size), height: geo.size.height)
                 .frame(width: geo.size.width, height: geo.size.height)
         }
     }
@@ -461,9 +462,14 @@ private struct ScreenContent: View {
 
     private var showOvertime: Bool { timer.isOvertime && !preview }
 
-    private func content(scale k: CGFloat) -> some View {
+    /// Gap between the overtime label, the digits, and the discard/include row.
+    private static let overtimeSpacing: CGFloat = 6
+    /// Buttons stay at least this far above the screen's bottom edge.
+    private static let overtimeBottomInset: CGFloat = 10
+
+    private func content(scale k: CGFloat, height: CGFloat) -> some View {
         let clockSize = self.clockSize * k
-        return VStack(alignment: leading ? .leading : .center, spacing: 2 * k) {
+        return VStack(alignment: leading ? .leading : .center, spacing: showOvertime ? 0 : 2 * k) {
             // Header always spans the full screen width: cup hard left, date hard right.
             if showHeader {
             HStack {
@@ -477,10 +483,12 @@ private struct ScreenContent: View {
             }
 
             if showOvertime {
-                // Extra screen height stays above the block. The rows themselves are 4pt apart,
-                // and the device layouts add 4pt under the buttons (keys, speaker, or control panel).
+                // Date stays put. The label, digits, and buttons are one group, centered in
+                // whatever screen is left under the date. The 10pt inset keeps the buttons
+                // off the bezel when that leftover space is small.
                 Spacer(minLength: 0)
-                overtimeBlock(clockSize: clockSize)
+                overtimeBlock(clockSize: overtimeFontSize(screenHeight: height, scale: k))
+                Spacer(minLength: 0)
             } else {
                 Spacer(minLength: 0)
                 if preview {
@@ -506,13 +514,33 @@ private struct ScreenContent: View {
                 if !radioKeys { Spacer(minLength: 0) }
             }
         }
+        .padding(.bottom, showOvertime ? Self.overtimeBottomInset : 0)
         .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 3 : 0)
         .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
     }
 
-    /// Speaker + "overtime", the dot-matrix (or LCD) readout, then discard / include. 4pt between each.
+    /// Proposed overtime digits, shrunk so the label, digits, and buttons still fit under the date.
+    private func overtimeFontSize(screenHeight: CGFloat, scale k: CGFloat) -> CGFloat {
+        let proposed = clockSize * k * 0.75
+        let header: CGFloat = showHeader ? 20 : 0
+        let chrome = header + 20 + 26 + Self.overtimeSpacing * 2 + Self.overtimeBottomInset
+        let budget = screenHeight - chrome
+        let drawn = proposed * overtimeDigitFactor
+        guard budget > 8, drawn > budget else { return proposed }
+        return proposed * (budget / drawn)
+    }
+
+    /// How tall the overtime digits are, as a fraction of the font size passed to `ClockText`.
+    private var overtimeDigitFactor: CGFloat {
+        switch theme.digits {
+        case .segments: return 0.8
+        case .dots, .sans: return CGFloat(7) / CGFloat(11) // sans switches to the dot matrix
+        }
+    }
+
+    /// Speaker + "overtime", the dot-matrix (or LCD) readout, then discard / include.
     private func overtimeBlock(clockSize: CGFloat) -> some View {
-        VStack(alignment: leading ? .leading : .center, spacing: 4) {
+        VStack(alignment: leading ? .leading : .center, spacing: Self.overtimeSpacing) {
             HStack(spacing: 5) {
                 Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue)
                 Text("overtime")
@@ -523,7 +551,7 @@ private struct ScreenContent: View {
             // Plain-digit themes switch to dot-matrix in overtime so it's obvious at a glance.
             clockRow(ClockText(text: formatClock(timer.overtime),
                                digits: theme.digits == .sans ? .dots : theme.digits,
-                               size: clockSize * 0.75, color: theme.text),
+                               size: clockSize, color: theme.text),
                      floatControls: true)
 
             HStack(spacing: 6) {
@@ -1368,8 +1396,8 @@ private struct AmpDevice: View {
             ScreenContent(theme: theme, baseHeight: 181 - 24, showHeader: false, onGrille: true)
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                // Overtime's discard/include row sits 4pt above the control panel; other states keep 12.
-                .padding(.bottom, timer.isOvertime && !preview ? 4 : 12)
+                // Overtime keeps its own 10pt inset inside the grille; other states keep 12.
+                .padding(.bottom, timer.isOvertime && !preview ? 0 : 12)
                 .frame(minHeight: 181, maxHeight: tall ? .infinity : 181)
                 .background(GrilleWindow())
                 .padding(.horizontal, 10)
@@ -1424,6 +1452,86 @@ private struct LEDBar: View {
         .padding(.vertical, 4)
         .background(Capsule().fill(Color.black).overlay(Capsule().strokeBorder(.white.opacity(0.08), lineWidth: 1)))
         .help("Session progress")
+    }
+}
+
+/// `TOMAT_MAIN_SELFTEST=1`: the device for every theme in running, paused, and overtime.
+@MainActor
+enum MainSelfTest {
+    private static let width: CGFloat = ContentView.listWidth - 30
+
+    static func renderAll() {
+        let root = URL(fileURLWithPath: "/tmp/tomat-main", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let timer = PomodoroTimer()
+        let minute: TimeInterval = 60
+        // Running and paused show 18:24 left of 25:00. Overtime shows 30:27.
+        let states: [(String, TimeInterval, TimeInterval, Bool)] = [
+            ("running", 25 * minute, 6 * minute + 36.0, true),
+            ("paused", 25 * minute, 6 * minute + 36.0, false),
+            ("overtime", 25 * minute, 55 * minute + 27.0, true),
+        ]
+        let window = NSWindow(
+            contentRect: NSRect(x: -4_000, y: -4_000, width: width, height: 400),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.orderFrontRegardless()
+        for theme in Theme.all {
+            for state in states {
+                timer.pose(duration: state.1, elapsed: state.2, running: state.3, label: "Notes")
+                let host = NSHostingView(rootView: DeviceView(theme: theme).environment(timer).frame(width: width))
+                host.sizingOptions = [.intrinsicContentSize]
+                host.safeAreaRegions = []
+                host.wantsLayer = true
+                host.layer?.backgroundColor = NSColor.clear.cgColor
+                window.contentView = host
+                host.frame = NSRect(x: 0, y: 0, width: width, height: 800)
+                host.layoutSubtreeIfNeeded()
+                let fitted = host.fittingSize.height
+                let height: CGFloat = fitted > 1 ? fitted : 400
+                host.sizingOptions = []
+                host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+                window.setContentSize(NSSize(width: width, height: height))
+                host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+                let scale = max(window.backingScaleFactor, 2)
+                let url = root.appendingPathComponent("\(theme.id)-\(state.0).png")
+                guard let image = snapshot(host, scale: scale) else { continue }
+                write(image, to: url)
+            }
+        }
+        window.orderOut(nil)
+    }
+
+    /// Lay out and display, then one y-flip so the top of the device is the top of the image.
+    private static func snapshot(_ host: NSView, scale: CGFloat) -> CGImage? {
+        host.layoutSubtreeIfNeeded()
+        host.needsDisplay = true
+        host.displayIfNeeded()
+        host.displayIgnoringOpacity(host.bounds)
+        let bounds = host.bounds
+        guard bounds.width > 1, bounds.height > 1, let layer = host.layer else { return nil }
+        let safeScale = max(scale, CGFloat(1))
+        let pixelsWide = Int(ceil(Double(bounds.width * safeScale)))
+        let pixelsHigh = Int(ceil(Double(bounds.height * safeScale)))
+        guard pixelsWide > 0, pixelsHigh > 0 else { return nil }
+        guard let context = CGContext(
+            data: nil, width: pixelsWide, height: pixelsHigh, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.translateBy(x: 0, y: CGFloat(pixelsHigh))
+        context.scaleBy(x: safeScale, y: -safeScale)
+        layer.render(in: context)
+        return context.makeImage()
+    }
+
+    private static func write(_ image: CGImage, to url: URL) {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
     }
 }
 
