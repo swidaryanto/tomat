@@ -15,11 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var mainWindow: NSWindow!
     private var mainContent: NSHostingController<AnyView>!
     private var settingsWindow: NSWindow?
+    private var settingsPager: SettingsPager?
     /// Compact title-bar overlap, measured once before any page's form can change it.
     private var settingsChromeInset: CGFloat = 38
     private let settingsToolbar = SettingsTitleToolbar()
-    /// Set while applying a frame, so that layout cannot start a second resize.
-    private var settingsFitting = false
     private var sideTab: SideTabController?
     /// The mini strip was hidden because the side tab took its place.
     private var miniSuppressed = false
@@ -412,33 +411,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if let view = window.contentView {
             watch.start(on: view)
         }
+        let note = SettingsStepNote()
         if pages.count > 1 {
             DispatchQueue.main.asyncAfter(deadline: .now() + secondClick) {
                 MainActor.assumeIsolated {
-                    if let next = pages.last { SettingsPageRelay.shared.select(next) }
+                    if let next = pages.last { self.settingsPager?.show(next, animated: true) }
                 }
             }
         }
-        for (label, delay) in [("t008", 0.08), ("t015", 0.15), ("t050", 0.50)] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                MainActor.assumeIsolated { self.captureSettings(name: "\(name)-\(label)") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            MainActor.assumeIsolated {
+                note.segmentAt008 = self.settingsPager?.page.rawValue ?? "(none)"
+                self.captureSettings(name: "\(name)-t008", note: nil)
             }
         }
-        SettingsPageRelay.shared.select(first)
-        captureSettings(name: "\(name)-t000")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            MainActor.assumeIsolated { self.captureSettings(name: "\(name)-t015", note: nil) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) {
+            MainActor.assumeIsolated { self.captureSettings(name: "\(name)-t050", note: note) }
+        }
+        settingsPager?.show(first, animated: true)
+        captureSettings(name: "\(name)-t000", note: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.50) {
             MainActor.assumeIsolated {
                 let gaps = watch.stop()
                 let endHeight = window.frame.height
+                let pose = self.settingsPager?.visiblePose() ?? (opacity: -1, offset: 0)
+                let pixels = self.contentPixelCount(note.settledImage, top: note.contentTop, scale: note.scale)
                 var line = "\(name)\n"
                 line += String(format: "height start %.2f\nheight end %.2f\n", Double(startHeight), Double(endHeight))
+                line += "segment at t008 \(note.segmentAt008)\n"
                 line += String(
                     format: "settle page %@ opacity %.3f offset %.2f blur %.2f\n",
-                    SettingsPagePose.page.rawValue,
-                    SettingsPagePose.opacity,
-                    SettingsPagePose.offset,
-                    SettingsPagePose.blur
+                    self.settingsPager?.page.rawValue ?? "(none)",
+                    pose.opacity,
+                    pose.offset,
+                    0.0
                 )
+                line += "content pixels at t050 \(pixels)\n"
                 if gaps.isEmpty {
                     line += "frame intervals >20ms: none\n\n"
                 } else {
@@ -453,7 +464,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// `layer.render(in:)` with one flip, same path as the genie snapshot. Not `cacheDisplay`.
-    private func captureSettings(name: String) {
+    /// The settled capture keeps its image so the log can count content pixels after the frame watch stops.
+    private func captureSettings(name: String, note: SettingsStepNote?) {
         guard let window = settingsWindow, let view = window.contentView else {
             appendSettingsLog("capture \(name) skipped: no window\n")
             return
@@ -465,6 +477,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             appendSettingsLog("capture \(name) skipped: no image\n")
             return
         }
+        if let note {
+            note.settledImage = image
+            note.contentTop = settingsPager?.contentTop ?? 0
+            note.scale = scale
+        }
         let url = URL(fileURLWithPath: "/tmp/tomat-settings/\(name).png")
         // The bitmap is already a copy. Encoding stays off this turn so it does not stall the transition.
         settingsEncodeQueue.async {
@@ -472,6 +489,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             CGImageDestinationAddImage(dest, image, nil)
             CGImageDestinationFinalize(dest)
         }
+    }
+
+    /// Pixels below the segmented control that are not the flat page background.
+    /// A blank page counts near zero. -1 means the bitmap could not be read.
+    private func contentPixelCount(_ image: CGImage?, top: CGFloat, scale: CGFloat) -> Int {
+        guard let image, image.bitsPerPixel == 32, let data = image.dataProvider?.data else { return -1 }
+        guard let bytes = CFDataGetBytePtr(data) else { return -1 }
+        let width = image.width
+        let height = image.height
+        let rowBytes = image.bytesPerRow
+        guard width > 8, height > 8, rowBytes >= width * 4 else { return -1 }
+        guard CFDataGetLength(data) >= rowBytes * height else { return -1 }
+        let start = min(max(Int((top * scale).rounded(.up)), 0), height - 1)
+        let sampleY = min(start + 4, height - 1)
+        let sample = bytes.advanced(by: rowBytes * sampleY + (width - 4) * 4)
+        let br = Int(sample[0]), bg = Int(sample[1]), bb = Int(sample[2])
+        var count = 0
+        for y in start..<height {
+            let row = bytes.advanced(by: rowBytes * y)
+            for x in 0..<width {
+                let pixel = row.advanced(by: x * 4)
+                let delta = abs(Int(pixel[0]) - br) + abs(Int(pixel[1]) - bg) + abs(Int(pixel[2]) - bb)
+                if delta > 30 { count += 1 }
+            }
+        }
+        return count
     }
 
     private func appendSettingsLog(_ text: String) {
@@ -544,15 +587,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window.alphaValue = 1
         window.contentView?.alphaValue = 1
         if !Self.settingsFrameIsUsable(window.frame) {
-            fitSettingsWindow(to: .general)
+            settingsPager?.applyRestingFrame()
             if !Self.settingsFrameIsUsable(window.frame) {
-                applySettingsFrame(window, height: Self.settingsFallbackHeight, animate: false)
+                window.setContentSize(NSSize(width: 480, height: Self.settingsFallbackHeight))
+                window.center()
             }
-            window.center()
         }
         window.level = mainWindow.level // don't open behind a floating timer
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        // Draw every page once the window has a backing store. Held screen updates hide the extra pages.
+        settingsPager?.warmPages()
     }
 
     private func makeSettingsWindow() -> NSWindow {
@@ -579,22 +624,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let mainBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
         let candidate = (20...70).contains(measured) ? measured : mainBar
         settingsChromeInset = (20...70).contains(candidate) ? candidate : 38
-        let controller = NSHostingController(rootView: SettingsView(
-            topInset: settingsChromeInset,
-            onPage: { page in AppDelegate.shared?.fitSettingsWindow(to: page) }
-        ).environment(timer))
-        controller.sizingOptions = [] // height comes from the form's fitting size, not the main window
-        controller.safeAreaRegions = [] // pages must not add their own title-bar inset
-        window.contentViewController = controller
-        controller.sizingOptions = []
+        let pager = SettingsPager(timer: timer, topInset: settingsChromeInset)
+        window.contentView = pager
+        settingsPager = pager
         let minimum = NSSize(width: 480, height: Self.settingsMinimumHeight)
         window.contentMinSize = minimum
         window.minSize = minimum // content == frame with fullSizeContentView
-        window.setContentSize(NSSize(width: 480, height: Self.settingsFallbackHeight))
         settingsWindow = window
-        fitSettingsWindow(to: .general)
+        pager.applyRestingFrame()
         if !Self.settingsFrameIsUsable(window.frame) {
-            applySettingsFrame(window, height: Self.settingsFallbackHeight, animate: false)
+            window.setContentSize(NSSize(width: 480, height: Self.settingsFallbackHeight))
         }
         window.center()
         return window
@@ -603,56 +642,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private static func settingsFrameIsUsable(_ frame: NSRect) -> Bool {
         frame.width.isFinite && frame.height.isFinite
             && frame.width >= 400 && frame.height >= settingsMinimumHeight
-    }
-
-    /// General and Sounds are fixed forms. Themes keeps the General height and scrolls.
-    /// The top edge stays put. One resize per page change; the chrome inset is not read again.
-    private func fitSettingsWindow(to page: SettingsView.Page) {
-        guard let window = settingsWindow, !settingsFitting else { return }
-        settingsFitting = true
-        defer { settingsFitting = false }
-        let measured = settingsContentHeight(page == .themes ? .general : page)
-        let content = (measured.isFinite && measured > 1) ? measured : Self.settingsFallbackHeight
-        let height = max(ceil(content), Self.settingsMinimumHeight)
-        guard abs(window.frame.height - height) > 0.5 else { return }
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        applySettingsFrame(window, height: height, animate: window.isVisible && !reduce)
-    }
-
-    /// Keeps the top edge fixed. Width stays at least 480. Never applies a non-finite frame.
-    private func applySettingsFrame(_ window: NSWindow, height requested: CGFloat, animate: Bool) {
-        let height = min(max(requested, Self.settingsMinimumHeight), 4000)
-        var frame = window.frame
-        let width = max(frame.size.width.isFinite ? frame.size.width : 0, 480)
-        let oldHeight = frame.size.height.isFinite ? frame.size.height : height
-        frame.size = NSSize(width: width, height: height)
-        frame.origin.y += oldHeight - height
-        guard frame.origin.x.isFinite, frame.origin.y.isFinite else {
-            window.setContentSize(NSSize(width: width, height: height))
-            window.center()
-            return
-        }
-        if animate {
-            // Same duration and curve as the page slide. A later click starts a new group,
-            // which retargets this frame instead of queueing a second resize.
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = SettingsPageMotion.duration
-                context.timingFunction = SettingsPageMotion.timingFunction
-                context.allowsImplicitAnimation = false
-                window.animator().setFrame(frame, display: true)
-            }
-        } else {
-            window.setFrame(frame, display: true, animate: false)
-        }
-    }
-
-    /// Ideal height of one settings page, including the constant title-bar padding. 0 if it cannot be measured.
-    private func settingsContentHeight(_ page: SettingsView.Page) -> CGFloat {
-        let probe = NSHostingView(rootView: SettingsView(page: page, topInset: settingsChromeInset, fillsWindow: false).environment(timer))
-        probe.frame.size.width = 480
-        probe.layoutSubtreeIfNeeded()
-        let fitted = probe.fittingSize.height
-        return fitted.isFinite && fitted > 1 ? fitted : 0
     }
 
     private func makeMainWindow() -> NSWindow {
@@ -1151,6 +1140,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item.submenu = menu
         return item
     }
+}
+
+/// Notes collected during one self-test transition and read when the log line is written.
+final class SettingsStepNote {
+    var segmentAt008 = "(none)"
+    var settledImage: CGImage?
+    var contentTop: CGFloat = 0
+    var scale: CGFloat = 1
 }
 
 /// Display-link gaps during one settings transition. Intervals over 20ms are logged.

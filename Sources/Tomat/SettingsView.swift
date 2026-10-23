@@ -11,9 +11,8 @@ enum SettingsPageMotion {
     static let reduceDuration: TimeInterval = 0.12
     /// Same distance for an adjacent tab and for a skip. Direction comes from the index, not the distance.
     static let offset: CGFloat = 10
-    /// Applied only to the page that is leaving, and only while it is still opaque.
-    /// The arriving page is never blurred. A blur on a transparent page rasterized blank and stayed blank.
-    static let blur: CGFloat = 3
+    /// Blur is not applied. A SwiftUI blur on a page that was fading rasterized it blank and left it blank.
+    static let blur: CGFloat = 0
 
     static func animation(reduceMotion: Bool) -> Animation {
         .timingCurve(curve.x1, curve.y1, curve.x2, curve.y2, duration: reduceMotion ? reduceDuration : duration)
@@ -24,42 +23,322 @@ enum SettingsPageMotion {
     }
 }
 
-/// Programmatic tab changes (the settings self-test) enter through the same path as a click.
-/// Pages queue so two selects in one turn both run, in order.
-final class SettingsPageRelay: ObservableObject {
-    static let shared = SettingsPageRelay()
-    @Published private(set) var token = 0
-    private var pending: [SettingsView.Page] = []
+/// One page's form. No opacity, offset, or blur — the pager fades the hosting view, not this tree.
+struct SettingsPageContent: View {
+    var page: SettingsView.Page
 
-    func select(_ page: SettingsView.Page) {
-        pending.append(page)
-        token += 1
-    }
-
-    func takePending() -> [SettingsView.Page] {
-        let pages = pending
-        pending.removeAll()
-        return pages
-    }
-}
-
-/// Pose the live settings page committed to. The self-test reads this once a transition has settled.
-enum SettingsPagePose {
-    static var page: SettingsView.Page = .general
-    static var opacity: Double = 1
-    static var offset: Double = 0
-    static var blur: Double = 0
-
-    static func record(page: SettingsView.Page, opacity: Double, offset: Double, blur: Double) {
-        self.page = page
-        self.opacity = opacity
-        self.offset = offset
-        self.blur = blur
+    var body: some View {
+        switch page {
+        case .general:
+            SettingsForm { GeneralSection(); TimerSection() }
+                .fixedSize(horizontal: false, vertical: true)
+        case .sounds:
+            SettingsForm { VolumeSection(); ChimeSection() }
+                .fixedSize(horizontal: false, vertical: true)
+        case .themes:
+            ThemeSettings()
+        }
     }
 }
 
-/// A segmented switch between three short pages, and the page underneath.
-/// The window shows "Tomat Settings" in its (transparent) title bar, so there's no header here.
+/// The segmented control only. Its selection is a class property, so a click updates it before the animation starts.
+final class SettingsSelection: ObservableObject {
+    @Published var selection: SettingsView.Page = .general
+    var choose: ((SettingsView.Page) -> Void)?
+}
+
+private struct SettingsTabStrip: View {
+    @ObservedObject var model: SettingsSelection
+
+    var body: some View {
+        PageTabs(selection: model.selection) { model.choose?($0) }
+            .padding(.horizontal, 20)
+    }
+}
+
+/// Hosting view that stays in the hierarchy for the life of the window. Hits pass through while it is faded out.
+final class SettingsPageHost: NSHostingView<AnyView> {
+    var allowsHits = true
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard allowsHits, alphaValue > 0.05 else { return nil }
+        return super.hitTest(point)
+    }
+}
+
+/// Clip whose top is y = 0, so a page parked at the top stays under the tabs while the window height animates.
+private final class FlippedClip: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Three page hosts, built and measured once. Tab changes fade those hosts and the window frame together.
+final class SettingsPager: NSView {
+    let selection: SettingsSelection
+    private let tabHost: NSHostingView<SettingsTabStrip>
+    private let stage = FlippedClip(frame: .zero)
+    private var hosts: [SettingsView.Page: SettingsPageHost] = [:]
+    private var pageHeights: [SettingsView.Page: CGFloat] = [:]
+    private let topInset: CGFloat
+    private var tabHeight: CGFloat = 28
+    private(set) var page: SettingsView.Page = .general
+    /// Distance from the top of this view to the page area. The self-test counts pixels below it.
+    private(set) var contentTop: CGFloat = 0
+    private var motionToken = 0
+    private var didPlace = false
+
+    init(timer: PomodoroTimer, topInset: CGFloat) {
+        let selection = SettingsSelection()
+        self.selection = selection
+        self.topInset = topInset
+        tabHost = NSHostingView(rootView: SettingsTabStrip(model: selection))
+        super.init(frame: NSRect(x: 0, y: 0, width: 480, height: 480))
+        wantsLayer = true
+        // layout() places the tab and the stage. Autoresizing would also move the pages and cancel the slide.
+        autoresizesSubviews = false
+        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        stage.wantsLayer = true
+        stage.autoresizesSubviews = false
+        stage.layer?.masksToBounds = true
+        stage.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        tabHost.safeAreaRegions = []
+        addSubview(tabHost)
+        addSubview(stage)
+        buildPages(timer: timer)
+        selection.choose = { [weak self] page in
+            self?.show(page, animated: true)
+        }
+        tabHost.sizingOptions = .standard
+        tabHost.frame.size.width = 480
+        tabHost.layoutSubtreeIfNeeded()
+        let fittedTab = tabHost.fittingSize.height
+        if fittedTab.isFinite, fittedTab > 1 { tabHeight = fittedTab }
+        tabHost.sizingOptions = []
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let color = NSColor.controlBackgroundColor.cgColor
+        layer?.backgroundColor = color
+        stage.layer?.backgroundColor = color
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let tabY = bounds.height - topInset - 6 - tabHeight
+        tabHost.frame = NSRect(x: 0, y: tabY, width: width, height: tabHeight)
+        let stageHeight = max(0, tabY - 8)
+        stage.frame = NSRect(x: 0, y: 0, width: width, height: stageHeight)
+        contentTop = bounds.height - stage.frame.maxY
+        // Page frames are owned by the animation. Laying them out here would snap the slide.
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !didPlace else { return }
+        didPlace = true
+        layoutSubtreeIfNeeded()
+        // One more measure now that the hosts are in the window. Clicks do not measure again.
+        let width = bounds.width > 1 ? bounds.width : 480
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            pageHeights[candidate] = measuredBodyHeight(host, width: width)
+        }
+        applyPageFrames(width: width)
+        for candidate in SettingsView.Page.allCases {
+            place(candidate, x: 0, alpha: candidate == .general ? 1 : 0, hits: candidate == .general)
+        }
+    }
+
+    private var didWarm = false
+
+    /// Draws every page once, while the window is up, so a later fade reveals pixels that already exist.
+    /// Screen updates are held so the hidden pages never flash on screen. Clicks do not build or measure.
+    func warmPages() {
+        guard !didWarm else { return }
+        didWarm = true
+        window?.disableScreenUpdatesUntilFlush()
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            let show = candidate == page
+            host.alphaValue = 1
+            host.needsDisplay = true
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            if !show { host.alphaValue = 0 }
+        }
+    }
+
+    /// Puts the window at the cached height of the current page. No animation.
+    func applyRestingFrame() {
+        guard let window, let frame = frameByChangingHeight(to: windowHeight(for: page)) else { return }
+        window.setFrame(frame, display: true, animate: false)
+    }
+
+    /// Full window height for a page, from the heights measured when the window was created.
+    /// Themes keeps General's height and scrolls.
+    func windowHeight(for target: SettingsView.Page) -> CGFloat {
+        let bodyPage: SettingsView.Page = target == .themes ? .general : target
+        let body = pageHeights[bodyPage] ?? 0
+        let raw = topInset + 6 + tabHeight + 8 + body
+        let height = raw.isFinite && raw > 1 ? raw : 480
+        return min(max(ceil(height), 200), 4000)
+    }
+
+    /// Opacity and horizontal offset of the page that should be on screen, from the layer on screen.
+    func visiblePose() -> (opacity: Double, offset: Double) {
+        guard let host = hosts[page] else { return (0, 0) }
+        let presented = host.layer?.presentation()
+        let opacity = Double(presented?.opacity ?? Float(host.alphaValue))
+        let x = presented.map { Double($0.frame.origin.x) } ?? Double(host.frame.origin.x)
+        return (opacity, x)
+    }
+
+    /// Same path as a click on the segmented control. Selection changes before anything animates.
+    func show(_ target: SettingsView.Page, animated: Bool) {
+        guard target != page, let incoming = hosts[target], let outgoing = hosts[page] else { return }
+        let from = page
+        page = target
+        // The pill reads this directly. It must move on the click, not when the fade finishes.
+        selection.selection = target
+        tabHost.layoutSubtreeIfNeeded()
+        tabHost.displayIfNeeded()
+
+        motionToken += 1
+        let token = motionToken
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let distance: CGFloat = animated && !reduce ? SettingsPageMotion.offset : 0
+        let travel: CGFloat = target.index >= from.index ? 1 : -1
+        let duration = animated ? (reduce ? SettingsPageMotion.reduceDuration : SettingsPageMotion.duration) : 0
+        // Cached from window open. Measuring here is what stalled the click for 200–400ms.
+        let height = windowHeight(for: target)
+        let resized = frameByChangingHeight(to: height)
+
+        for candidate in SettingsView.Page.allCases where candidate != from && candidate != target {
+            place(candidate, x: 0, alpha: 0, hits: false)
+        }
+        if !animated {
+            place(target, x: 0, alpha: 1, hits: true)
+            place(from, x: 0, alpha: 0, hits: false)
+            if let window, let resized {
+                window.setFrame(resized, display: true, animate: false)
+            }
+            return
+        }
+
+        // Drop a half-finished fade so a second click cannot leave the arriving page at alpha 0.
+        incoming.layer?.removeAllAnimations()
+        outgoing.layer?.removeAllAnimations()
+        let incomingBox = NSRect(x: travel * distance, y: 0, width: incoming.frame.width, height: incoming.frame.height)
+        let arrivedBox = NSRect(x: 0, y: 0, width: incoming.frame.width, height: incoming.frame.height)
+        let leavingBox = NSRect(x: -travel * distance, y: 0, width: outgoing.frame.width, height: outgoing.frame.height)
+
+        // Commit the from-pose before the animation. Setting alpha 0 and animating it to 1 in one
+        // uncommitted turn collapses both writes, and the page stays transparent.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        incoming.frame = incomingBox
+        incoming.alphaValue = 0
+        incoming.allowsHits = true
+        outgoing.allowsHits = false
+        CATransaction.commit()
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = SettingsPageMotion.timingFunction
+            context.allowsImplicitAnimation = false
+            if !reduce, let window, let resized {
+                window.animator().setFrame(resized, display: true)
+            }
+            incoming.animator().alphaValue = 1
+            incoming.animator().frame = arrivedBox
+            outgoing.animator().alphaValue = 0
+            outgoing.animator().frame = leavingBox
+        }, completionHandler: { [weak self] in
+            self?.commit(token)
+        })
+
+        if reduce, let window, let resized {
+            window.setFrame(resized, display: true, animate: false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak self] in
+            self?.commit(token)
+        }
+    }
+
+    private func buildPages(timer: PomodoroTimer) {
+        let width: CGFloat = 480
+        for candidate in SettingsView.Page.allCases {
+            let host = SettingsPageHost(rootView: AnyView(SettingsPageContent(page: candidate).environment(timer)))
+            host.safeAreaRegions = []
+            host.autoresizingMask = []
+            host.wantsLayer = true
+            pageHeights[candidate] = measuredBodyHeight(host, width: width)
+            hosts[candidate] = host
+            stage.addSubview(host)
+        }
+        applyPageFrames(width: width)
+        for candidate in SettingsView.Page.allCases {
+            place(candidate, x: 0, alpha: candidate == .general ? 1 : 0, hits: candidate == .general)
+        }
+    }
+
+    /// `fittingSize` while the host still tracks its SwiftUI ideal size. Empty sizing options
+    /// afterwards, so the view does not resize itself during the fade. NSHostingView has no sizeThatFits.
+    private func measuredBodyHeight(_ host: SettingsPageHost, width: CGFloat) -> CGFloat {
+        host.sizingOptions = .standard
+        host.frame.size.width = width
+        host.layoutSubtreeIfNeeded()
+        let fitted = host.fittingSize.height
+        host.sizingOptions = []
+        return fitted.isFinite && fitted > 1 ? ceil(fitted) : 320
+    }
+
+    /// Themes shows inside General's height and scrolls. Other pages use the height just measured.
+    private func applyPageFrames(width: CGFloat) {
+        let general = pageHeights[.general] ?? 320
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            let viewport = candidate == .themes ? general : (pageHeights[candidate] ?? general)
+            host.frame = NSRect(x: host.frame.origin.x, y: 0, width: width, height: viewport)
+        }
+    }
+
+    private func place(_ candidate: SettingsView.Page, x: CGFloat, alpha: CGFloat, hits: Bool) {
+        guard let host = hosts[candidate] else { return }
+        host.frame.origin.x = x
+        host.alphaValue = alpha
+        host.allowsHits = hits
+    }
+
+    /// Top edge stays put. Nil when the window is missing or the frame would not be finite.
+    private func frameByChangingHeight(to height: CGFloat) -> NSRect? {
+        guard let window else { return nil }
+        var frame = window.frame
+        let width = max(frame.size.width.isFinite ? frame.size.width : 0, 480)
+        let oldHeight = frame.size.height.isFinite ? frame.size.height : height
+        frame.size = NSSize(width: width, height: height)
+        frame.origin.y += oldHeight - height
+        guard frame.origin.x.isFinite, frame.origin.y.isFinite else { return nil }
+        return frame
+    }
+
+    private func commit(_ token: Int) {
+        guard token == motionToken, let incoming = hosts[page] else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        incoming.alphaValue = 1
+        incoming.frame.origin.x = 0
+        incoming.allowsHits = true
+        for candidate in SettingsView.Page.allCases where candidate != page {
+            place(candidate, x: 0, alpha: 0, hits: false)
+        }
+        CATransaction.commit()
+    }
+}
+
+/// Static page used by the off-screen snapshot tool. The live window uses `SettingsPager`.
 struct SettingsView: View {
     enum Page: String, CaseIterable, Identifiable {
         case general = "General", sounds = "Sounds", themes = "Themes"
@@ -73,158 +352,32 @@ struct SettingsView: View {
         }
     }
 
-    @State private var page: Page
-    /// Pill follows `tab`, which changes inside the motion animation. `page` is the content.
-    @State private var tab: Page
-    /// Page on its way out. Nil once the transition has committed, so the settled tree has no opacity or blur.
-    @State private var outgoing: Page?
-    /// 0 is the from-pose (outgoing solid, incoming transparent). 1 is the to-pose.
-    @State private var progress: CGFloat = 1
-    /// +1 moves toward a higher tab index. The distance stays `offset` even when a tab is skipped.
-    @State private var direction: CGFloat = 1
-    @State private var animating = false
-    @State private var motionToken = 0
-    @ObservedObject private var pageRelay: SettingsPageRelay
-    /// Constant gap under the traffic lights. The same on every page, so the tabs cannot jump.
+    var page: Page
+    /// Constant gap under the traffic lights.
     var topInset: CGFloat
     /// Live window fills the frame. Measurement uses the page's own height.
     var fillsWindow: Bool
-    /// Called when the user changes page, so the window can match that page's height.
-    var onPage: (Page) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(page: Page = .general, topInset: CGFloat = 0, fillsWindow: Bool = true, onPage: @escaping (Page) -> Void = { _ in }) {
-        _page = State(initialValue: page)
-        _tab = State(initialValue: page)
-        _pageRelay = ObservedObject(wrappedValue: SettingsPageRelay.shared)
+    init(page: Page = .general, topInset: CGFloat = 0, fillsWindow: Bool = true) {
+        self.page = page
         self.topInset = topInset
         self.fillsWindow = fillsWindow
-        self.onPage = onPage
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageTabs(selection: tab) { show($0) }
+            PageTabs(selection: page) { _ in }
                 .padding(.horizontal, 20)
-                .padding(.top, 6) // just under the title bar
-                .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
+                .padding(.top, 6)
+                .padding(.bottom, 8)
 
-            pageLayer
+            SettingsPageContent(page: page)
                 .frame(maxWidth: .infinity, maxHeight: fillsWindow ? .infinity : nil, alignment: .top)
-                .clipped()
         }
         .frame(width: 480, alignment: .top)
         .padding(.top, topInset)
-        // The form must not add its own title-bar inset. That inset was taller on General
-        // (~88pt) than on Sounds and Themes, which pushed this control down.
         .ignoresSafeArea()
-        // White in light mode, near-black in dark (like System Settings); the form cards sit on it in grey.
         .background(Color(nsColor: .controlBackgroundColor).ignoresSafeArea())
-        .onAppear {
-            guard fillsWindow, !animating else { return }
-            SettingsPagePose.record(page: page, opacity: 1, offset: 0, blur: 0)
-        }
-        .onChange(of: pageRelay.token) { _, _ in
-            guard fillsWindow else { return }
-            for next in pageRelay.takePending() {
-                show(next)
-            }
-        }
-    }
-
-    /// Measurement renders one page, so the fitting height stays that page's own height.
-    /// The live window animates only the outgoing page plus the incoming one, then drops back to a
-    /// plain page. A settled page has no opacity, offset, or blur modifier, so a filter cannot leave it blank.
-    @ViewBuilder private var pageLayer: some View {
-        if fillsWindow, animating {
-            ZStack(alignment: .top) {
-                if let outgoing {
-                    pageBody(outgoing)
-                        .blur(radius: reduceMotion ? 0 : SettingsPageMotion.blur * progress)
-                        .offset(x: outgoingShift)
-                        .opacity(Double(1 - progress))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                pageBody(page)
-                    .offset(x: incomingShift)
-                    .opacity(Double(progress))
-                    .allowsHitTesting(progress > 0.5)
-            }
-        } else {
-            pageBody(page)
-        }
-    }
-
-    /// Same 10pt for an adjacent tab and a skip. Reduce Motion fades in place.
-    private var incomingShift: CGFloat {
-        let distance = reduceMotion ? CGFloat(0) : SettingsPageMotion.offset
-        return direction * distance * (1 - progress)
-    }
-
-    private var outgoingShift: CGFloat {
-        let distance = reduceMotion ? CGFloat(0) : SettingsPageMotion.offset
-        return -direction * distance * progress
-    }
-
-    /// A click, or the self-test, both come here. A click while one is in flight replants the from-pose
-    /// and animates again; the previous completion is ignored.
-    private func show(_ new: Page) {
-        guard fillsWindow, new != page else { return }
-        let reduce = reduceMotion
-        let travel: CGFloat = new.index >= page.index ? 1 : -1
-        motionToken += 1
-        let token = motionToken
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            outgoing = page
-            direction = travel
-            progress = 0
-            page = new
-            animating = true
-        }
-        let anim = SettingsPageMotion.animation(reduceMotion: reduce)
-        DispatchQueue.main.async {
-            guard token == self.motionToken else { return }
-            self.onPage(new)
-            withAnimation(anim) {
-                self.progress = 1
-                self.tab = new
-            } completion: {
-                self.finish(token)
-            }
-        }
-        let delay = (reduce ? SettingsPageMotion.reduceDuration : SettingsPageMotion.duration) + 0.08
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            self.finish(token)
-        }
-    }
-
-    /// Replaces the animating pair with the plain target page. Idempotent, and a newer click wins.
-    private func finish(_ token: Int) {
-        guard token == motionToken, animating else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            animating = false
-            outgoing = nil
-            progress = 1
-        }
-        SettingsPagePose.record(page: page, opacity: 1, offset: 0, blur: 0)
-    }
-
-    @ViewBuilder private func pageBody(_ page: Page) -> some View {
-        switch page {
-        case .general:
-            SettingsForm { GeneralSection(); TimerSection() }
-                .fixedSize(horizontal: false, vertical: true)
-        case .sounds:
-            SettingsForm { VolumeSection(); ChimeSection() }
-                .fixedSize(horizontal: false, vertical: true)
-        case .themes:
-            ThemeSettings()
-        }
     }
 }
 
