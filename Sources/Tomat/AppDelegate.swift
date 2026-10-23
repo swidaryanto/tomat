@@ -26,10 +26,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private enum GeniePhase { case idle, tucking, revealing }
     private var geniePhase: GeniePhase = .idle
     private var genieToken = 0
-    /// Full window frame to restore after a tuck, and to grow back to.
-    private var genieHome: NSRect?
-    /// Minimum size put aside while the frame is allowed to reach the tab.
-    private var genieMinSize: NSSize?
     private let genieAnimator = GenieAnimator()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -162,8 +158,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard geniePhase == .idle, mainWindow.isVisible else { return }
         genieToken += 1
         let token = genieToken
-        let home = mainWindow.frame
-        genieHome = home
         geniePhase = .tucking
         // Stay on the task list. Focus layout's saved frame is the mini strip.
         let tasks: WindowLayout? = .tasks
@@ -177,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         genieAnimator.hide(window: mainWindow, into: sideTabFrame(), reduceMotion: reduceMotion) {
             guard let app = AppDelegate.shared, app.genieToken == token else { return }
-            app.finishTuck(restoring: home)
+            app.finishTuck()
         }
     }
 
@@ -200,20 +194,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         geniePhase = .revealing
         updateMiniState()
         sideTab?.sync(sessionActive: timer.isActive)
-        // Lock the list frame with autosave off, while the window stays ordered out.
-        // orderFront belongs to the genie completion; doing it here showed the window immediately.
+        // Ordered in at alpha 0 so layout and the snapshot see the real list frame,
+        // without a visible window. The animator orders it out again before the overlay.
         withoutAnimation {
             self.mainWindow.alphaValue = CGFloat(0)
             self.suspendFrameAutosave()
-            if self.mainWindow.isVisible {
-                self.mainWindow.orderOut(nil)
-            }
+            self.mainWindow.orderFront(nil)
+            self.mainWindow.alphaValue = CGFloat(0)
             self.applyLayout(animate: false)
             self.mainWindow.contentView?.layoutSubtreeIfNeeded()
+            self.mainWindow.displayIfNeeded()
             self.mainWindow.alphaValue = CGFloat(0)
-            if self.mainWindow.isVisible {
-                self.mainWindow.orderOut(nil)
-            }
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         genieAnimator.show(window: mainWindow, from: sideTabFrame(), reduceMotion: reduceMotion) {
@@ -222,39 +213,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Restore the real frame and alpha only while the window is ordered out.
-    /// Never orderFront: that put the timer back on screen and hid the side tab under it.
-    private func finishTuck(restoring home: NSRect) {
+    /// The hide genie already ordered the window out and left its frame and alpha alone.
+    /// Putting either back here is what made the timer pop on screen and cover the side tab.
+    private func finishTuck() {
         guard geniePhase == .tucking else { return }
-        mainWindow.alphaValue = CGFloat(0)
-        if mainWindow.isVisible {
-            mainWindow.orderOut(nil)
-        }
-        withoutAnimation {
-            // Remember the real floor first. Reduce Motion never relaxed it, and the
-            // frame has to be free to move back before that floor is put on again.
-            if self.genieMinSize == nil { self.genieMinSize = self.minimumSize }
-            let tiny = NSSize(width: 1, height: 1)
-            self.mainWindow.minSize = tiny
-            self.mainWindow.contentMinSize = tiny
-            self.mainWindow.setFrame(home, display: false)
-        }
-        restoreMinimumSize()
-        if mainWindow.isVisible {
-            mainWindow.orderOut(nil)
-        }
-        // Setting the autosave name can apply the saved frame and order the window in.
-        restoreFrameAutosave()
         if mainWindow.isVisible {
             mainWindow.alphaValue = CGFloat(0)
             mainWindow.orderOut(nil)
         }
-        mainWindow.orderOut(nil)
-        if !mainWindow.isVisible {
-            mainWindow.alphaValue = CGFloat(1)
-        }
         geniePhase = .idle
-        genieHome = nil
         miniSuppressed = true
         presentingExpandedList = false
         miniHeldOpen = false
@@ -263,16 +230,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func finishReveal() {
         guard geniePhase == .revealing else { return }
-        genieHome = nil
-        genieMinSize = nil
         withoutAnimation {
             self.mainWindow.alphaValue = CGFloat(1)
+            self.mainWindow.level = .normal
+            NSApp.activate(ignoringOtherApps: true)
+            self.mainWindow.makeKeyAndOrderFront(nil)
             self.applyLayout(animate: false)
+            self.restoreFrameAutosave()
         }
-        restoreFrameAutosave()
-        mainWindow.level = .normal
-        NSApp.activate(ignoringOtherApps: true)
-        mainWindow.makeKeyAndOrderFront(nil)
         geniePhase = .idle
     }
 
@@ -291,21 +256,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return anchored
     }
 
-    private func restoreMinimumSize() {
-        guard let saved = genieMinSize else { return }
-        genieMinSize = nil
-        minimumSize = saved
-        mainWindow.minSize = saved
-        mainWindow.contentMinSize = saved
-    }
-
     /// The tab-sized frame must not be written as TomatMain. Empty name stops autosave.
     private func suspendFrameAutosave() {
         mainWindow.setFrameAutosaveName("")
     }
 
+    /// Re-enable autosave without letting the previously saved frame replace the current one.
     private func restoreFrameAutosave() {
+        let frame = mainWindow.frame
         mainWindow.setFrameAutosaveName("TomatMain")
+        mainWindow.setFrame(frame, display: false)
         mainWindow.saveFrame(usingName: "TomatMain")
     }
 
@@ -507,33 +467,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Red button. orderOut (side tab, menu bar) does not come through here.
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
-        // Drop the in-flight completion so it can't orderOut again or save the tab-sized frame.
+        // Drop the in-flight completion so it can't show the window again.
         genieAnimator.cancel()
         genieToken += 1
-        let token = genieToken
-        let home = genieHome
-        let animating = geniePhase != .idle
-        if animating, let home {
-            withoutAnimation {
-                self.mainWindow.alphaValue = CGFloat(0)
-                if self.genieMinSize == nil { self.genieMinSize = self.minimumSize }
-                let tiny = NSSize(width: 1, height: 1)
-                self.mainWindow.minSize = tiny
-                self.mainWindow.contentMinSize = tiny
-                self.mainWindow.setFrame(home, display: false)
-            }
-        }
         geniePhase = .idle
-        genieHome = nil
-        restoreMinimumSize()
-        if animating || mainWindow.frameAutosaveName != "TomatMain" {
+        if mainWindow.frameAutosaveName != "TomatMain" {
             restoreFrameAutosave()
-        }
-        if animating {
-            Task { @MainActor in
-                guard let app = AppDelegate.shared, app.genieToken == token else { return }
-                if !app.mainWindow.isVisible { app.mainWindow.alphaValue = CGFloat(1) }
-            }
         }
         releaseExpandedList()
         updateMiniState()
@@ -771,8 +710,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let alpha = SideTabOpacity.alpha(floating: floating, pointerInside: hover.inside, floatOpacity: pref)
         let tabAlpha = SideTabOpacity.alpha(floating: floating, pointerInside: sideTab?.pointerInside ?? false, floatOpacity: pref)
         sideTab?.setOpacity(tabAlpha, animated: animated)
-        // The genie is fading the window. A hover must not snap that alpha back.
+        // The genie owns the window's alpha, and a finished hide leaves it at 0 until open.
         guard geniePhase == .idle else { return }
+        if Pref.showsSideTab(), miniSuppressed, !presentingExpandedList, !mainWindow.isVisible { return }
         guard abs(mainWindow.alphaValue - alpha) > 0.001 else { return }
         if animated {
             NSAnimationContext.runAnimationGroup { $0.duration = 0.2; mainWindow.animator().alphaValue = alpha }
