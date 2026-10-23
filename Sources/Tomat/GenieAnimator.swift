@@ -159,8 +159,9 @@ final class GenieAnimator {
 
         overlay = panel
         startedAt = nil
-        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
-        link.add(to: RunLoop.main, forMode: .common)
+        // macOS has no CADisplayLink(target:selector:). The view vends it (macOS 14+; deployment is 15).
+        let link = host.displayLink(target: self, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
         self.link = link
     }
 
