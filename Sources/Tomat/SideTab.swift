@@ -585,8 +585,9 @@ enum SideTabTexture {
             seed = seed &* 1_664_525 &+ 1_013_904_223
             let y = CGFloat(seed % UInt32(height))
             let strong = seed % 5 == 0
+            let dot: CGFloat = strong ? 1.4 : 1
             ctx.setFillColor(NSColor.white.withAlphaComponent(strong ? 0.11 : 0.045).cgColor)
-            ctx.fill(CGRect(x: x, y: y, width: strong ? 1.4 : 1, height: strong ? 1.4 : 1))
+            ctx.fill(CGRect(x: x, y: y, width: dot, height: dot))
         }
         // A loose grid of slightly larger holes, the speaker texture under the grain.
         let step = Int(3.5 * scale)
@@ -595,7 +596,7 @@ enum SideTabTexture {
             var x = step
             while x < width - step / 2 {
                 ctx.setFillColor(NSColor.white.withAlphaComponent(0.07).cgColor)
-                ctx.fillEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6))
+                ctx.fillEllipse(in: CGRect(x: CGFloat(x), y: CGFloat(y), width: 1.6, height: 1.6))
                 x += step
             }
             y += step
