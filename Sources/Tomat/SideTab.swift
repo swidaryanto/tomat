@@ -363,8 +363,16 @@ struct SideTabStyle {
     var meter: Meter
 
     static let cornerRadius: CGFloat = 12
-    /// Amber LED dots. Smaller than the device matrix: 1.5pt pitch, seven rows, about the size of 11pt type.
-    static let ledPitch: CGFloat = 1.5
+    /// Graphite, Graphite Light, and LED: screen sits this far inside the frame.
+    static let screenInset: CGFloat = 3
+    /// Space between the minutes row and the seconds row. Same stack in every theme.
+    static let digitRowSpacing: CGFloat = 2
+    /// Space between the bottom of the digit block and the progress line or radio dial.
+    static let meterGap: CGFloat = 3
+    /// Amber LED dots. About the size of the 11pt digits: 1.3pt pitch, seven rows, smaller dots.
+    static let ledPitch: CGFloat = 1.3
+    /// Lit-dot diameter as a fraction of `ledPitch`. Smaller than the device face (0.62).
+    static let ledDotScale: CGFloat = 0.45
     static let ledAmber = Color(red: 1, green: 138.0 / 255, blue: 42.0 / 255) // #FF8A2A
     static let radioNeedle = Color(red: 200.0 / 255, green: 48.0 / 255, blue: 42.0 / 255) // #C8302A
 
@@ -375,19 +383,19 @@ struct SideTabStyle {
         case "console":
             return SideTabStyle(
                 body: theme.frame, digits: theme.text,
-                chrome: .screen(inset: 3, screen: theme.screen, stroke: nil, recessed: false),
+                chrome: .screen(inset: screenInset, screen: theme.screen, stroke: nil, recessed: false),
                 marks: .text, meter: .line(.white)
             )
         case "consoleLight":
             return SideTabStyle(
                 body: theme.frame, digits: theme.text,
-                chrome: .screen(inset: 3, screen: theme.screen, stroke: theme.screenStroke, recessed: false),
+                chrome: .screen(inset: screenInset, screen: theme.screen, stroke: theme.screenStroke, recessed: false),
                 marks: .text, meter: .line(theme.text)
             )
         case "led":
             return SideTabStyle(
                 body: theme.frame, digits: Self.ledAmber,
-                chrome: .screen(inset: 3, screen: theme.screen, stroke: nil, recessed: true),
+                chrome: .screen(inset: screenInset, screen: theme.screen, stroke: nil, recessed: true),
                 marks: .matrix(pitch: ledPitch, glow: ledAmber), meter: .line(ledAmber)
             )
         case "radio":
@@ -458,17 +466,16 @@ struct SideTabFace: View {
         ZStack {
             shape.fill(style.body)
             chrome(shape)
-            VStack(spacing: 0) {
-                digitLine(minutes)
-                digitLine(seconds)
-                    .padding(.top, 1)
+            VStack(spacing: SideTabStyle.meterGap) {
+                VStack(spacing: SideTabStyle.digitRowSpacing) {
+                    digitLine(minutes)
+                    digitLine(seconds)
+                }
                 meter
-                    .padding(.top, 3)
             }
+            .fixedSize()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .opacity(dimmed ? SideTabKind.pausedOpacity : 1)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 5)
             .animation(animates ? .easeOut(duration: 0.2) : nil, value: dimmed)
         }
         .frame(width: SideTabPlacement.width, height: SideTabPlacement.height)
@@ -486,22 +493,21 @@ struct SideTabFace: View {
                     .clipShape(shape)
             }
         case .screen(let inset, let screen, let stroke, let recessed):
-            let inner = sideTabShape(radius: max(0, SideTabStyle.cornerRadius - inset))
-            inner.fill(screen)
-                .padding(inset)
-                .overlay {
-                    if recessed {
-                        ZStack {
-                            inner.strokeBorder(Color.black.opacity(0.55), lineWidth: 1).padding(inset)
-                            inner.strokeBorder(Color.white.opacity(0.08), lineWidth: 1).padding(inset + 1)
-                        }
+            // `inset(by:)` draws the screen inside the full tab. A second `.padding` made the
+            // light bezel about twice the Graphite one.
+            let outer = sideTabShape(radius: SideTabStyle.cornerRadius)
+            ZStack {
+                outer.inset(by: inset).fill(screen)
+                if recessed {
+                    ZStack {
+                        outer.inset(by: inset).strokeBorder(Color.black.opacity(0.55), lineWidth: 1)
+                        outer.inset(by: inset + 1).strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
                     }
                 }
-                .overlay {
-                    if let stroke {
-                        inner.strokeBorder(stroke, lineWidth: 1).padding(inset)
-                    }
+                if let stroke {
+                    outer.inset(by: inset).strokeBorder(stroke, lineWidth: 1)
                 }
+            }
         }
     }
 
@@ -513,10 +519,11 @@ struct SideTabFace: View {
                 .foregroundStyle(style.digits)
                 .lineLimit(1)
         case .matrix(let pitch, let glow):
-            DotMatrixText(text: text, pitch: pitch, color: style.digits)
-                .shadow(color: glow.opacity(0.65), radius: 1)
+            DotMatrixText(text: text, pitch: pitch, color: style.digits, dotScale: SideTabStyle.ledDotScale)
+                .shadow(color: glow.opacity(0.35), radius: 0.6)
         case .segments:
-            SegmentText(text: text, height: 11, color: style.digits)
+            // Full digit cells, so a leading "1" (right-hand segments only) shares its center with the other row.
+            SegmentText(text: text, height: 11, color: style.digits, showsGhosts: false, slanted: false)
         }
     }
 
@@ -637,12 +644,23 @@ enum SideTabSelfTest {
                 host.safeAreaRegions = []
                 host.wantsLayer = true
                 host.layer?.backgroundColor = NSColor.clear.cgColor
-                window.contentView = host
+                // NSHostingView is flipped. snapshotView flips y once for a non-flipped root, so rendering
+                // the host itself turns the bitmap upside down and the line appears above the digits.
+                // A plain container matches the settings capture: one flip, upright.
+                let shell = NSView(frame: host.frame)
+                shell.wantsLayer = true
+                shell.layer?.backgroundColor = NSColor.clear.cgColor
+                host.autoresizingMask = [.width, .height]
+                shell.addSubview(host)
+                window.contentView = shell
+                host.frame = shell.bounds
+                shell.layoutSubtreeIfNeeded()
                 host.layoutSubtreeIfNeeded()
                 host.displayIgnoringOpacity(host.bounds)
+                shell.displayIgnoringOpacity(shell.bounds)
                 let scale = max(window.backingScaleFactor, 2)
                 let url = root.appendingPathComponent("\(theme.id)-\(state.0).png")
-                guard let image = GenieAnimator.snapshotView(host, scale: scale) else { continue }
+                guard let image = GenieAnimator.snapshotView(shell, scale: scale) else { continue }
                 write(image, to: url)
             }
         }
