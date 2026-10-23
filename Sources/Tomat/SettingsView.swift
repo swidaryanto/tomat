@@ -17,17 +17,11 @@ struct SettingsView: View {
     var fillsWindow: Bool
     /// Called when the user changes page, so the window can match that page's height.
     var onPage: (Page) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     init(page: Page = .general, topInset: CGFloat = 0, fillsWindow: Bool = true, onPage: @escaping (Page) -> Void = { _ in }) {
         _page = State(initialValue: page)
         self.topInset = topInset
         self.fillsWindow = fillsWindow
         self.onPage = onPage
-    }
-
-    private var pageFade: Animation {
-        reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.25)
     }
 
     var body: some View {
@@ -38,13 +32,14 @@ struct SettingsView: View {
                 .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
 
             ZStack(alignment: .top) {
+                // Opacity only while a tab click is inside withAnimation. The first
+                // insert has no animation, so it cannot come up at alpha 0.
                 pageBody
                     .id(page)
                     .transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: fillsWindow ? .infinity : nil, alignment: .top)
             .clipped()
-            .animation(pageFade, value: page)
         }
         .frame(width: 480, alignment: .top)
         .padding(.top, topInset)
@@ -82,6 +77,13 @@ enum OpacityReadout {
 /// Tabs in a light track; the selected one fills with the accent color, like System Settings.
 private struct PageTabs: View {
     @Binding var selection: SettingsView.Page
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func select(_ page: SettingsView.Page) {
+        guard page != selection else { return }
+        let animation: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.25)
+        withAnimation(animation) { selection = page }
+    }
 
     var body: some View {
         let pages = SettingsView.Page.allCases
@@ -95,7 +97,7 @@ private struct PageTabs: View {
                         .frame(width: 1, height: 14)
                         .opacity(selected || pages[i - 1] == selection ? 0 : 1)
                 }
-                Button { selection = page } label: {
+                Button { select(page) } label: {
                     Text(page.rawValue)
                         .font(.system(size: 13))
                         .foregroundStyle(selected ? Color.white : Color.primary)

@@ -385,44 +385,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSAnimationContext.endGrouping()
     }
 
+    /// Used when a page's fitting height cannot be measured. Tall enough to show General.
+    private static let settingsFallbackHeight: CGFloat = 480
+    /// Below this the window is a sliver. Real pages are taller; Sounds can still be shorter than the fallback.
+    private static let settingsMinimumHeight: CGFloat = 200
+
     func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 480, height: 480),
-                styleMask: [.titled, .closable, .fullSizeContentView],
-                backing: .buffered,
-                defer: false
-            )
-            window.title = "Tomat Settings"
-            window.titleVisibility = .hidden // macOS 26 draws window.title large; the toolbar draws 13pt
-            window.titlebarAppearsTransparent = true // one continuous background with the page
-            window.titlebarSeparatorStyle = .none
-            window.toolbarStyle = .unifiedCompact
-            window.toolbar = settingsToolbar.makeToolbar()
-            window.isMovableByWindowBackground = true
-            window.isReleasedWhenClosed = false
-            // Lay the toolbar out before any Form exists. A grouped Form is a scroll view,
-            // and on General that scroll view was growing the top safe area to ~88pt.
-            window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 480))
-            window.layoutIfNeeded()
-            let measured = window.frame.height - window.contentLayoutRect.height
-            let mainBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
-            let candidate = (20...70).contains(measured) ? measured : mainBar
-            settingsChromeInset = (20...70).contains(candidate) ? candidate : 38
-            let controller = NSHostingController(rootView: SettingsView(
-                topInset: settingsChromeInset,
-                onPage: { page in AppDelegate.shared?.fitSettingsWindow(to: page) }
-            ).environment(timer))
-            controller.sizingOptions = [] // height comes from the form's fitting size, not the main window
-            controller.safeAreaRegions = [] // pages must not add their own title-bar inset
-            window.contentViewController = controller
-            settingsWindow = window
+            settingsWindow = makeSettingsWindow()
+        }
+        guard let window = settingsWindow else { return }
+        // Reopen uses the same window. A failed first measure must not leave it invisible.
+        window.alphaValue = 1
+        window.contentView?.alphaValue = 1
+        if !Self.settingsFrameIsUsable(window.frame) {
             fitSettingsWindow(to: .general)
+            if !Self.settingsFrameIsUsable(window.frame) {
+                applySettingsFrame(window, height: Self.settingsFallbackHeight, animate: false)
+            }
             window.center()
         }
-        settingsWindow?.level = mainWindow.level // don't open behind a floating timer
+        window.level = mainWindow.level // don't open behind a floating timer
         NSApp.activate(ignoringOtherApps: true)
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeSettingsWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: Self.settingsFallbackHeight),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Tomat Settings"
+        window.titleVisibility = .hidden // macOS 26 draws window.title large; the toolbar draws 13pt
+        window.titlebarAppearsTransparent = true // one continuous background with the page
+        window.titlebarSeparatorStyle = .none
+        window.toolbarStyle = .unifiedCompact
+        window.toolbar = settingsToolbar.makeToolbar()
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 1
+        // Give the window a real content size before measuring. Swapping in an empty
+        // content view off-screen collapsed the frame, and a 0 probe then left it there.
+        window.setContentSize(NSSize(width: 480, height: Self.settingsFallbackHeight))
+        window.layoutIfNeeded()
+        let measured = window.frame.height - window.contentLayoutRect.height
+        let mainBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
+        let candidate = (20...70).contains(measured) ? measured : mainBar
+        settingsChromeInset = (20...70).contains(candidate) ? candidate : 38
+        let controller = NSHostingController(rootView: SettingsView(
+            topInset: settingsChromeInset,
+            onPage: { page in AppDelegate.shared?.fitSettingsWindow(to: page) }
+        ).environment(timer))
+        controller.sizingOptions = [] // height comes from the form's fitting size, not the main window
+        controller.safeAreaRegions = [] // pages must not add their own title-bar inset
+        window.contentViewController = controller
+        controller.sizingOptions = []
+        let minimum = NSSize(width: 480, height: Self.settingsMinimumHeight)
+        window.contentMinSize = minimum
+        window.minSize = minimum // content == frame with fullSizeContentView
+        window.setContentSize(NSSize(width: 480, height: Self.settingsFallbackHeight))
+        settingsWindow = window
+        fitSettingsWindow(to: .general)
+        if !Self.settingsFrameIsUsable(window.frame) {
+            applySettingsFrame(window, height: Self.settingsFallbackHeight, animate: false)
+        }
+        window.center()
+        return window
+    }
+
+    private static func settingsFrameIsUsable(_ frame: NSRect) -> Bool {
+        frame.width.isFinite && frame.height.isFinite
+            && frame.width >= 400 && frame.height >= settingsMinimumHeight
     }
 
     /// General and Sounds are fixed forms. Themes keeps the General height and scrolls.
@@ -431,32 +466,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let window = settingsWindow, !settingsFitting else { return }
         settingsFitting = true
         defer { settingsFitting = false }
-        let content = settingsContentHeight(page == .themes ? .general : page)
-        guard content > 1 else { return }
-        var frame = window.frame
-        let height = ceil(content)
-        guard abs(frame.size.height - height) > 0.5 else { return }
-        frame.origin.y += frame.size.height - height
-        frame.size.height = height
+        let measured = settingsContentHeight(page == .themes ? .general : page)
+        let content = (measured.isFinite && measured > 1) ? measured : Self.settingsFallbackHeight
+        let height = max(ceil(content), Self.settingsMinimumHeight)
+        guard abs(window.frame.height - height) > 0.5 else { return }
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if reduce || !window.isVisible {
-            window.setFrame(frame, display: true, animate: false)
-        } else {
+        applySettingsFrame(window, height: height, animate: window.isVisible && !reduce)
+    }
+
+    /// Keeps the top edge fixed. Width stays at least 480. Never applies a non-finite frame.
+    private func applySettingsFrame(_ window: NSWindow, height requested: CGFloat, animate: Bool) {
+        let height = min(max(requested, Self.settingsMinimumHeight), 4000)
+        var frame = window.frame
+        let width = max(frame.size.width.isFinite ? frame.size.width : 0, 480)
+        let oldHeight = frame.size.height.isFinite ? frame.size.height : height
+        frame.size = NSSize(width: width, height: height)
+        frame.origin.y += oldHeight - height
+        guard frame.origin.x.isFinite, frame.origin.y.isFinite else {
+            window.setContentSize(NSSize(width: width, height: height))
+            window.center()
+            return
+        }
+        if animate {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.25
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 context.allowsImplicitAnimation = false
                 window.animator().setFrame(frame, display: true)
             }
+        } else {
+            window.setFrame(frame, display: true, animate: false)
         }
     }
 
-    /// Ideal height of one settings page, including the constant title-bar padding.
+    /// Ideal height of one settings page, including the constant title-bar padding. 0 if it cannot be measured.
     private func settingsContentHeight(_ page: SettingsView.Page) -> CGFloat {
         let probe = NSHostingView(rootView: SettingsView(page: page, topInset: settingsChromeInset, fillsWindow: false).environment(timer))
         probe.frame.size.width = 480
         probe.layoutSubtreeIfNeeded()
-        return probe.fittingSize.height
+        let fitted = probe.fittingSize.height
+        if fitted.isFinite, fitted > 1 { return fitted }
+        let proposed = probe.sizeThatFits(NSSize(width: 480, height: 2000)).height
+        return proposed.isFinite && proposed > 1 ? proposed : 0
     }
 
     private func makeMainWindow() -> NSWindow {
