@@ -3,87 +3,80 @@ import ImageIO
 import QuartzCore
 import UniformTypeIdentifiers
 
-/// Dock-style genie into the side tab, built from public AppKit only.
-///
-/// One snapshot is sliced into vertical columns. A display link moves those
-/// columns, and a shape-layer mask cuts them to the smooth funnel so the edge
-/// is a vector curve rather than the columns' flat tops. The real window is
-/// ordered out before the overlay is shown, and it stays ordered out when a
-/// hide finishes.
-@MainActor
-final class GenieAnimator {
-    /// Vertical columns. Travel is horizontal, toward the tab on the right edge.
-    /// Fine enough that minification stays soft; the mask, not the column count, draws the edge.
-    static let columnCount = 120
-    /// Hide accelerates into the tab, so it runs slightly longer than the open.
-    static let hideDuration: CFTimeInterval = 0.5
-    static let showDuration: CFTimeInterval = 0.45
-    static let crossfade: CFTimeInterval = 0.2
-    /// How far each column sticks out past the curve, so the mask cuts the edge and the column's flat end never shows.
-    private static let maskBleed: CGFloat = 8
-    /// Pose at which the funnel starts dissolving into the real side tab. Last 6% only.
-    private static let tipFadeStart: CGFloat = 0.94
-    /// Room around the window and the tab for the shadow blur. The layers stay this size, not screen size.
-    private static let shadowPad: CGFloat = 28
+/// One display-link run. Intervals are milliseconds between `targetTimestamp`s.
+struct GenieRunStats {
+    var ticks: Int = 0
+    var intervalsMs: [Double] = []
+    var handoffGapMs: Double = .nan
+    var whiteOutside: Int = 0
+    var samplesSaved: Int = 0
+    var finished: Bool = false
 
+    /// At least one measured gap. A single latch with no second tick does not count.
+    var measured: Bool { !intervalsMs.isEmpty }
+
+    func line(prefix: String) -> String {
+        let p50 = GenieMesh.FrameStats.percentile(intervalsMs, 0.50)
+        let p99 = GenieMesh.FrameStats.percentile(intervalsMs, 0.99)
+        let maxDt = intervalsMs.max() ?? 0
+        let dropped = GenieMesh.FrameStats.droppedCount(intervalsMs)
+        let gap = handoffGapMs.isFinite ? String(format: "gapMs=%.3f", handoffGapMs) : "gapMs=none"
+        let p50Text = p50.isFinite ? String(format: "%.3f", p50) : "none"
+        let p99Text = p99.isFinite ? String(format: "%.3f", p99) : "none"
+        let maxText = String(format: "%.3f", maxDt)
+        let state = finished ? "ran" : "skipped"
+        return "\(prefix) frames=\(ticks) p50=\(p50Text) p99=\(p99Text) max=\(maxText) dropped=\(dropped) \(gap) white=\(whiteOutside) samples=\(samplesSaved) \(state)"
+    }
+}
+
+/// Mesh genie into the side tab.
+///
+/// The snapshot is taken before the clock starts. Frame 0 is drawn into the overlay, the overlay
+/// is ordered in front, the transaction is flushed, and only then is the real window hidden.
+/// Open is that motion backwards. The overlay uses the shared window and tab opacity.
+@MainActor
+final class GenieAnimator: NSObject {
+    static let hideDuration: CFTimeInterval = 0.5
+    static let showDuration: CFTimeInterval = 0.42
+    static let crossfade: CFTimeInterval = 0.2
+
+    private var renderer: GenieRenderer?
+    private var rendererScale: CGFloat = 0
     private var overlay: NSWindow?
+    private var metalLayer: CAMetalLayer?
     private var link: CADisplayLink?
-    private var columns: [CALayer] = []
-    private var fadeLayer: CALayer?
-    /// Holds the columns. Masked by `outline`. Only as big as the genie, not the screen.
-    private var sheet: CALayer?
-    private var outline: CAShapeLayer?
-    /// Shadow drawn from the outline path, behind the columns. Not a pixel shadow of the masked sheet.
-    private var shadowShape: CAShapeLayer?
-    /// Host of the columns and the shadow. Its opacity is the window/tab fade, so both scale together.
-    private var hostLayer: CALayer?
-    /// Shared chrome opacity for this run. The window's alpha is 0 while we capture, so these are passed in.
-    private var windowOpacity: CGFloat = 1
-    private var tabOpacity: CGFloat = 1
     private var windowRect = CGRect.zero
     private var tabRect = CGRect.zero
-    /// Column and path coordinates are local to the sheet. This is the sheet's origin in the overlay.
-    private var stageOrigin = CGPoint.zero
-    /// Self-test captures this rect, not the full overlay.
-    private var captureRect = CGRect.zero
-    /// Reused across ticks so the outline sample does not allocate.
-    private var sampleBuffer: [Edge] = []
-    /// Window corner radius used on whichever end of the funnel is still the window's shape.
-    private var cornerRadius: CGFloat = 16
+    private var overlayPointSize = CGSize.zero
+    private var windowOpacity: CGFloat = 1
+    private var tabOpacity: CGFloat = 1
     private var hiding = true
     private var crossfading = false
+    /// 0 is the window, 1 is the tab.
+    private var pose: CGFloat = 0
+    private var poseStart: CGFloat = 0
+    private var poseEnd: CGFloat = 1
     private var runDuration: CFTimeInterval = GenieAnimator.hideDuration
-    /// Latched from `CADisplayLink.targetTimestamp` on the first tick.
     private var startedAt: CFTimeInterval?
-    /// Previous tick's target timestamp, so the log can show the gap between frames.
     private var previousStamp: CFTimeInterval?
     private var running = false
     /// A hide that started the display link, not a capture miss that only ordered the window out.
     private(set) var lastHidePlayed = false
     private var onFinish: (() -> Void)?
-    /// Frame dumps. Off when timing mode is on, so the bitmap copy cannot skew the clock.
-    private let dumpFrames: Bool = {
-        let env = ProcessInfo.processInfo.environment
-        return env["TOMAT_GENIE_TIMING"] != "1" && env["TOMAT_GENIE_SELFTEST"] == "1"
-    }()
-    /// `TOMAT_GENIE_TIMING=1` runs the same hide/open and logs frame gaps only.
-    private let timingOnly = ProcessInfo.processInfo.environment["TOMAT_GENIE_TIMING"] == "1"
-    private var dumpTick = 0
-    private var dumpLabel = "hide"
-    /// Frame gaps for the timing summary. Reserved before the display link starts.
-    private var tickDts: [CFTimeInterval] = []
-    /// One pixel, in points, so neighboring columns overlap instead of leaving a dark gap.
-    private var seam: CGFloat = 0
-    /// PNG encoding stays off the display-link callback.
-    private static let encodeQueue = DispatchQueue(label: "tomat.genie.png", qos: .utility)
+    private var runStats = GenieRunStats()
+    /// `TOMAT_GENIE_SELFTEST` position tag. Frames land in `/tmp/tomat-genie/<name>-t25.png` and the same for 50 and 75.
+    private var positionName: String?
 
-    /// Either diagnostic launch: hide, then open, then quit.
     static var diagnosticsEnabled: Bool {
         let env = ProcessInfo.processInfo.environment
         return env["TOMAT_GENIE_SELFTEST"] == "1" || env["TOMAT_GENIE_TIMING"] == "1"
     }
 
-    private var logs: Bool { timingOnly || dumpFrames }
+    /// Frame dumps. Off in timing mode, so the readback cannot sit inside the display-link gaps.
+    static var savesFrames: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["TOMAT_GENIE_TIMING"] != "1" && env["TOMAT_GENIE_SELFTEST"] == "1"
+    }
 
     /// Snapshot, hide the real window, and funnel the snapshot into `tab`.
     /// The completion runs with the window still ordered out. Frame and alpha are not touched.
@@ -96,17 +89,13 @@ final class GenieAnimator {
         tabOpacity: CGFloat,
         completion: @escaping () -> Void
     ) {
-        guard !running else { return }
-        lastHidePlayed = false
-        guard let shot = Self.capture(window) else {
-            if logs { Self.appendLog("hide capture failed\n") }
-            window.alphaValue = CGFloat(0)
-            window.orderOut(nil)
-            completion()
+        if running, !hiding {
+            reverse(toHide: true, reduceMotion: reduceMotion, completion: completion)
             return
         }
+        guard !running else { return }
+        lastHidePlayed = false
         play(
-            shot: shot,
             window: window,
             tab: tab,
             hiding: true,
@@ -117,9 +106,7 @@ final class GenieAnimator {
         )
     }
 
-    /// Reverse of `hide`. The window must already be ordered in at alpha 0 and laid out;
-    /// this snapshots that frame, animates from the tab, then calls `completion` and
-    /// removes the overlay in the same turn so the real window can be shown without a flicker.
+    /// Reverse of `hide`. The window must already be ordered in at alpha 0 and laid out.
     func show(
         window: NSWindow,
         from tab: NSRect,
@@ -128,16 +115,14 @@ final class GenieAnimator {
         tabOpacity: CGFloat,
         completion: @escaping () -> Void
     ) {
+        if running, hiding {
+            reverse(toHide: false, reduceMotion: reduceMotion, completion: completion)
+            return
+        }
         guard !running else { return }
         window.displayIfNeeded()
         window.contentView?.layoutSubtreeIfNeeded()
-        guard let shot = Self.capture(window) else {
-            if logs { Self.appendLog("open capture failed\n") }
-            completion()
-            return
-        }
         play(
-            shot: shot,
             window: window,
             tab: tab,
             hiding: false,
@@ -163,15 +148,41 @@ final class GenieAnimator {
         return played
     }
 
-    // MARK: - Playback
+    /// Self-test reads the display-link record for the run that just finished, then clears it.
+    func consumeRunStats() -> GenieRunStats {
+        let stats = runStats
+        runStats = GenieRunStats()
+        return stats
+    }
 
-    private struct Shot {
-        let image: CGImage
-        let scale: CGFloat
+    /// Save hide frames at t = 0.25, 0.50, and 0.75 under this position name.
+    func beginPositionFrames(_ name: String) {
+        positionName = name
+    }
+
+    func endPositionFrames() {
+        positionName = nil
+    }
+
+    private func reverse(toHide: Bool, reduceMotion: Bool, completion: @escaping () -> Void) {
+        hiding = toHide
+        crossfading = reduceMotion
+        poseStart = pose
+        poseEnd = toHide ? CGFloat(1) : CGFloat(0)
+        let distance = Double(abs(poseEnd - poseStart))
+        let full: CFTimeInterval = reduceMotion ? Self.crossfade : (toHide ? Self.hideDuration : Self.showDuration)
+        runDuration = Self.seconds(full * distance)
+        startedAt = nil
+        previousStamp = nil
+        onFinish = completion
+        if toHide { lastHidePlayed = true }
+        if runDuration <= 0.0001 {
+            pose = poseEnd
+            finish()
+        }
     }
 
     private func play(
-        shot: Shot,
         window: NSWindow,
         tab: NSRect,
         hiding: Bool,
@@ -180,9 +191,30 @@ final class GenieAnimator {
         tabOpacity: CGFloat,
         completion: @escaping () -> Void
     ) {
-        let screen = Self.screenBounds(window: window, tab: tab)
-        guard screen.width > 1, screen.height > 1, window.frame.width > 1, window.frame.height > 1 else {
-            if logs { Self.appendLog(hiding ? "hide skipped: empty frame\n" : "open skipped: empty frame\n") }
+        runStats = GenieRunStats()
+        let frame = Self.overlayFrame(window: window.frame, tab: tab)
+        guard frame.width > 1, frame.height > 1, window.frame.width > 1, window.frame.height > 1 else {
+            if hiding {
+                window.alphaValue = CGFloat(0)
+                window.orderOut(nil)
+            }
+            completion()
+            return
+        }
+        guard let image = Self.captureWindow(window) else {
+            if hiding {
+                window.alphaValue = CGFloat(0)
+                window.orderOut(nil)
+            }
+            completion()
+            return
+        }
+        let scale = max(window.screen?.backingScaleFactor ?? window.backingScaleFactor, CGFloat(1))
+        if renderer == nil || abs(rendererScale - scale) > CGFloat(0.01) {
+            renderer = GenieRenderer(scale: scale)
+            rendererScale = scale
+        }
+        guard let renderer else {
             if hiding {
                 window.alphaValue = CGFloat(0)
                 window.orderOut(nil)
@@ -191,9 +223,9 @@ final class GenieAnimator {
             return
         }
 
-        let panel = NSPanel(
-            contentRect: screen,
-            styleMask: [.borderless, .nonactivatingPanel],
+        let panel = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -203,189 +235,91 @@ final class GenieAnimator {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        panel.isFloatingPanel = true
-        panel.becomesKeyOnlyIfNeeded = true
         panel.isReleasedWhenClosed = false
         panel.isExcludedFromWindowsMenu = true
         panel.animationBehavior = .none
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
-        panel.setFrame(screen, display: false)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        panel.setFrame(frame, display: false)
 
-        let host = GenieSurface(frame: NSRect(origin: .zero, size: panel.frame.size))
+        let host = NSView(frame: NSRect(origin: .zero, size: frame.size))
         host.wantsLayer = true
+        let metal = CAMetalLayer()
+        host.layer = metal
         host.layerContentsRedrawPolicy = .never
         panel.contentView = host
-        guard let hostLayer = host.layer else {
-            if logs { Self.appendLog(hiding ? "hide skipped: no layer\n" : "open skipped: no layer\n") }
-            if hiding {
-                window.alphaValue = CGFloat(0)
-                window.orderOut(nil)
-            }
-            completion()
-            return
-        }
-        hostLayer.isGeometryFlipped = false
-        hostLayer.backgroundColor = NSColor.clear.cgColor
-        hostLayer.isOpaque = false
-        hostLayer.masksToBounds = false
-        hostLayer.shadowOpacity = 0
-        hostLayer.borderWidth = 0
-        hostLayer.shouldRasterize = false
-        Self.suppressActions(hostLayer)
-
-        let localWindow = Self.viewRect(window.frame, overlayFrame: panel.frame, flipped: host.isFlipped, viewHeight: host.bounds.height)
-        let localTab = Self.viewRect(tab, overlayFrame: panel.frame, flipped: host.isFlipped, viewHeight: host.bounds.height)
+        renderer.upload(image)
+        renderer.configure(metal, pointSize: frame.size)
+        metal.isOpaque = false
+        metal.backgroundColor = nil
 
         self.hiding = hiding
         self.crossfading = reduceMotion
-        self.windowRect = localWindow
-        self.tabRect = localTab
-        self.cornerRadius = Self.cornerRadius(of: window)
+        self.windowRect = Self.local(window.frame, overlay: frame)
+        self.tabRect = Self.local(tab, overlay: frame)
+        self.overlayPointSize = frame.size
         self.windowOpacity = min(CGFloat(1), max(CGFloat(0), windowOpacity))
         self.tabOpacity = min(CGFloat(1), max(CGFloat(0), tabOpacity))
-        self.hostLayer = hostLayer
+        self.metalLayer = metal
+        self.overlay = panel
         self.onFinish = completion
         self.running = true
-        let travel = hiding ? Self.hideDuration : Self.showDuration
-        runDuration = Self.seconds(reduceMotion ? Self.crossfade : travel)
-        seam = CGFloat(1) / max(shot.scale, CGFloat(1))
+        self.pose = hiding ? CGFloat(0) : CGFloat(1)
+        self.poseStart = pose
+        self.poseEnd = hiding ? CGFloat(1) : CGFloat(0)
+        let full: CFTimeInterval = reduceMotion ? Self.crossfade : (hiding ? Self.hideDuration : Self.showDuration)
+        runDuration = Self.seconds(full)
 
+        // Frame 0 is in the overlay before the real window goes away.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if reduceMotion {
-            let layer = Self.imageLayer(shot.image, scale: shot.scale, rect: localWindow)
-            hostLayer.addSublayer(layer)
-            fadeLayer = layer
-            columns = []
-            sheet = nil
-            outline = nil
-            shadowShape = nil
-            captureRect = localWindow
-            layer.opacity = hiding ? 1 : 0
-            // Hide starts on the window, open starts on the tab. The fade pose is how much of the window image is showing.
-            applyChromeOpacity(imageAmount: hiding ? CGFloat(1) : CGFloat(0))
-        } else {
-            fadeLayer = nil
-            let stage = stageRect(in: hostLayer.bounds)
-            stageOrigin = stage.origin
-            captureRect = stage
-            let maxSamples = Int(ceil(Double(stage.width / 2))) + 4
-            if sampleBuffer.capacity < maxSamples {
-                sampleBuffer.reserveCapacity(maxSamples)
-            }
-            let sheet = CALayer()
-            sheet.frame = stage
-            sheet.isOpaque = false
-            sheet.masksToBounds = false
-            sheet.shouldRasterize = false
-            sheet.allowsGroupOpacity = false
-            Self.suppressActions(sheet)
-            let mask = CAShapeLayer()
-            mask.frame = sheet.bounds
-            mask.fillColor = NSColor.black.cgColor
-            mask.contentsScale = shot.scale
-            mask.shouldRasterize = false
-            Self.suppressActions(mask)
-            sheet.mask = mask
-            let shadow = CAShapeLayer()
-            shadow.frame = stage
-            shadow.fillColor = NSColor.clear.cgColor
-            shadow.shadowColor = NSColor.black.cgColor
-            shadow.shadowRadius = 12
-            shadow.shadowOffset = CGSize(width: 0, height: -3)
-            shadow.shadowOpacity = 0
-            shadow.masksToBounds = false
-            shadow.shouldRasterize = false
-            Self.suppressActions(shadow)
-            hostLayer.addSublayer(shadow)
-            hostLayer.addSublayer(sheet)
-            self.sheet = sheet
-            self.outline = mask
-            self.shadowShape = shadow
-            columns = Self.makeColumns(shot.image, scale: shot.scale, count: Self.columnCount)
-            for column in columns { sheet.addSublayer(column) }
-            applyPose(hiding ? CGFloat(0) : CGFloat(1))
-        }
-        // Captured before orderOut. An ordered-out window can lose its screen.
-        let dumpedWindow = window.frame
-        let dumpedScreen = (window.screen ?? NSScreen.main)?.frame ?? .zero
-        // The real window is gone before the overlay is ordered in, so the two never composite together.
-        window.alphaValue = CGFloat(0)
-        window.orderOut(nil)
+        drawPose()
         panel.orderFrontRegardless()
-        hostLayer.isGeometryFlipped = false
-        CATransaction.commit()
-        // Layers, mask, and the snapshot image exist before the clock starts. One layout pass
-        // uploads them so the first ticks are not also the first render. Opacity is set again
-        // after that pass; the first tick does not move the pose.
-        host.layoutSubtreeIfNeeded()
-        hostLayer.layoutIfNeeded()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let imageAmount: CGFloat = reduceMotion ? (hiding ? 1 : 0) : Self.tipFade(hiding ? 0 : 1)
-        applyChromeOpacity(imageAmount: imageAmount)
         CATransaction.commit()
         CATransaction.flush()
+        let overlayShown = CACurrentMediaTime()
+        window.alphaValue = CGFloat(0)
+        window.orderOut(nil)
+        let windowHidden = CACurrentMediaTime()
+        runStats.handoffGapMs = (overlayShown - windowHidden) * 1000
 
-        overlay = panel
+        if Self.savesFrames, hiding, let name = positionName {
+            savePositionSamples(name)
+        }
+
+        stopLink()
+        let screen = panel.screen ?? window.screen ?? NSScreen.main
+        let next: CADisplayLink
+        if let screen {
+            next = screen.displayLink(target: self, selector: #selector(step(_:)))
+        } else {
+            next = host.displayLink(target: self, selector: #selector(step(_:)))
+        }
+        next.add(to: .main, forMode: .common)
+        link = next
         startedAt = nil
         previousStamp = nil
-        dumpLabel = hiding ? "hide" : "open"
-        if dumpFrames {
-            beginDump(shot: shot, windowFrame: dumpedWindow, screenFrame: dumpedScreen, tab: tab, panel: panel, hiding: hiding)
-        }
-        if timingOnly {
-            tickDts.removeAll(keepingCapacity: true)
-            if tickDts.capacity < 512 { tickDts.reserveCapacity(512) }
-        }
-        // One link only. A second link, or the same link in both .default and .common, fires twice per frame.
-        stopLink()
-        // macOS has no CADisplayLink(target:selector:). The view vends it (macOS 14+; deployment is 15).
-        let link = host.displayLink(target: self, selector: #selector(step(_:)))
-        link.add(to: .main, forMode: .common)
-        self.link = link
         if hiding { lastHidePlayed = true }
     }
 
     @objc private func step(_ link: CADisplayLink) {
         guard running, link === self.link else { return }
-        // targetTimestamp is the time this frame will be shown. timestamp is the previous frame,
-        // and CACurrentMediaTime is whenever the callback happened to run.
         let now = link.targetTimestamp
         guard now > 1 else { return }
+        runStats.ticks += 1
         guard let startedAt else {
             self.startedAt = now
             self.previousStamp = now
-            if dumpFrames {
-                let pose = crossfading ? (hiding ? CGFloat(1) : CGFloat(0)) : (hiding ? CGFloat(0) : CGFloat(1))
-                recordDump(dt: 0, raw: CGFloat(0), eased: CGFloat(0), pose: pose)
-            }
             return
         }
         let dt = now - (previousStamp ?? now)
         previousStamp = now
+        if dt > 0 {
+            runStats.intervalsMs.append(dt * 1000)
+        }
         let elapsed = max(0, now - startedAt)
-        let raw = runDuration > 0 ? min(CGFloat(1), CGFloat(elapsed / runDuration)) : CGFloat(1)
-        let pose: CGFloat
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if crossfading {
-            let eased = Self.ease(raw)
-            pose = hiding ? (CGFloat(1) - eased) : eased
-            fadeLayer?.opacity = Float(pose)
-            applyChromeOpacity(imageAmount: pose)
-        } else {
-            // Linear clock. Bend and slide carry their own curves, and open is that motion backwards.
-            pose = hiding ? raw : (CGFloat(1) - raw)
-            applyPose(pose)
-        }
-        CATransaction.commit()
-        if timingOnly {
-            tickDts.append(dt)
-        } else if dumpFrames {
-            let travel = crossfading ? pose : Self.slideAmount(u: 1, t: pose)
-            recordDump(dt: dt, raw: raw, eased: travel, pose: pose)
-        }
+        let raw: CGFloat = runDuration > 0 ? min(CGFloat(1), CGFloat(elapsed / runDuration)) : CGFloat(1)
+        pose = poseStart + (poseEnd - poseStart) * raw
+        drawPose()
         if raw >= 1 { finish() }
     }
 
@@ -393,26 +327,52 @@ final class GenieAnimator {
         guard running else { return }
         running = false
         stopLink()
+        runStats.finished = true
         let done = onFinish
         onFinish = nil
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         if hiding {
-            // Stay ordered out. The caller must not put the window back.
             removeOverlay()
             done?()
         } else {
-            // Show the real window and drop the overlay before the next frame.
+            // The caller orders the real window in. Drop the overlay in the same turn.
             done?()
-            overlay?.alphaValue = CGFloat(0)
             removeOverlay()
+            CATransaction.flush()
         }
+    }
+
+    private func drawPose() {
+        guard let renderer, let metalLayer else { return }
+        let amount = crossfading ? (CGFloat(1) - pose) : Self.tipFade(pose)
+        let alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
+        let mesh: [GenieVertex]
+        if crossfading {
+            mesh = GenieMesh.vertices(window: windowRect, tab: tabRect, t: 0, columns: 1)
+        } else {
+            mesh = GenieMesh.vertices(window: windowRect, tab: tabRect, t: pose)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        renderer.present(mesh, on: metalLayer, pointSize: overlayPointSize, opacity: alpha)
         CATransaction.commit()
-        if timingOnly { reportTiming() }
-        // The self-test quits as soon as the open finishes. Wait until the PNGs land, but only
-        // after the display link is gone so this wait cannot bunch up the animation.
-        if dumpFrames {
-            Self.encodeQueue.sync {}
+    }
+
+    private func savePositionSamples(_ name: String) {
+        guard let renderer else { return }
+        let marks: [(CGFloat, String)] = [
+            (CGFloat(0.25), "t25"),
+            (CGFloat(0.50), "t50"),
+            (CGFloat(0.75), "t75"),
+        ]
+        try? FileManager.default.createDirectory(at: Self.dumpDirectory, withIntermediateDirectories: true)
+        for mark in marks {
+            let mesh = GenieMesh.vertices(window: windowRect, tab: tabRect, t: mark.0)
+            let amount = Self.tipFade(mark.0)
+            let alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
+            guard let rendered = renderer.renderOffscreen(mesh, pointSize: overlayPointSize, opacity: alpha) else { continue }
+            runStats.whiteOutside += rendered.whiteOutside
+            writePNG(rendered.image, name: "\(name)-\(mark.1).png")
+            runStats.samplesSaved += 1
         }
     }
 
@@ -423,390 +383,53 @@ final class GenieAnimator {
 
     private func removeOverlay() {
         overlay?.orderOut(nil)
-        overlay?.contentView?.layer?.sublayers = nil
+        overlay?.contentView?.layer = nil
         overlay = nil
-        columns = []
-        fadeLayer = nil
-        sheet = nil
-        outline = nil
-        shadowShape = nil
-        hostLayer = nil
+        metalLayer = nil
     }
 
-    // MARK: - Pose
-
-    /// One sample of the funnel. `x` is the vertical line, `top` and `bottom` are the curve.
-    private struct Edge {
-        var x: CGFloat
-        var top: CGFloat
-        var bottom: CGFloat
-    }
-
-    /// `t` is 0 at the window and 1 inside the tab. Phase 1 bends the near edge; phase 2 slides in.
-    /// Columns run past the curve; the shape mask is the edge the user sees.
-    private func applyPose(_ t: CGFloat) {
-        let clamped = min(CGFloat(1), max(CGFloat(0), t))
-        let count = columns.count
-        if count > 0 {
-            let n = CGFloat(count)
-            for index in 0..<count {
-                let leftU = CGFloat(index) / n
-                let rightU = CGFloat(index + 1) / n
-                let midU = (CGFloat(index) + CGFloat(0.5)) / n
-                let left = edge(u: leftU, t: clamped)
-                let right = edge(u: rightU, t: clamped)
-                let mid = edge(u: midU, t: clamped)
-                let width = max(right.x - left.x, CGFloat(0.5))
-                let drawn = width + seam
-                let height = max(mid.top - mid.bottom, CGFloat(0.5))
-                let column = columns[index]
-                column.bounds = CGRect(x: 0, y: 0, width: drawn, height: height + Self.maskBleed * 2)
-                column.position = CGPoint(
-                    x: left.x + width / 2 - stageOrigin.x,
-                    y: (mid.top + mid.bottom) / 2 - stageOrigin.y
-                )
-                // The extra height is stretched edge pixels, so the mask can cut the curve without scaling the picture.
-                let pad = Self.maskBleed / height
-                let unit = CGFloat(1) / n
-                column.contentsRect = CGRect(x: CGFloat(index) * unit, y: -pad, width: unit, height: CGFloat(1) + pad * 2)
-            }
-        }
-        let path = outlinePath(t: clamped)
-        outline?.path = path
-        shadowShape?.path = path
-        shadowShape?.shadowPath = path
-        // The shadow eases off across the whole tuck. The pixels dissolve only in the last 6%, into the tab.
-        let fade = Self.tipFade(clamped)
-        shadowShape?.shadowOpacity = Float(CGFloat(0.25) * (CGFloat(1) - clamped))
-        sheet?.opacity = Float(fade)
-        // Host opacity covers the columns and the shadow, and follows the same dissolve toward the tab.
-        applyChromeOpacity(imageAmount: fade)
-    }
-
-    /// `imageAmount` is 1 on the window and 0 on the tab. One opacity on the host scales the columns and the shadow together.
-    private func applyChromeOpacity(imageAmount: CGFloat) {
-        let amount = min(CGFloat(1), max(CGFloat(0), imageAmount))
-        let alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
-        hostLayer?.opacity = Float(min(CGFloat(1), max(CGFloat(0), alpha)))
-    }
-
-    /// Same curve the columns use, at a continuous `u` (0 is the far edge, 1 is the tab).
-    private func edge(u: CGFloat, t: CGFloat) -> Edge {
-        let uu = min(CGFloat(1), max(CGFloat(0), u))
-        let srcX = windowRect.minX + uu * windowRect.width
-        let dstX = tabRect.minX + uu * tabRect.width
-        let midX = Self.lerp(srcX, dstX, Self.smoothstep(uu) * CGFloat(0.4))
-        let x = Self.mix(u: uu, t: t, from: srcX, mid: midX, to: dstX)
-
-        let bend = Self.smoothstep(uu)
-        let midH = Self.lerp(windowRect.height, tabRect.height, bend)
-        let height = max(Self.mix(u: uu, t: t, from: windowRect.height, mid: midH, to: tabRect.height), CGFloat(0.5))
-        let midY = Self.lerp(windowRect.midY, tabRect.midY, bend)
-        let y = Self.mix(u: uu, t: t, from: windowRect.midY, mid: midY, to: tabRect.midY)
-        return Edge(x: x, top: y + height / 2, bottom: y - height / 2)
-    }
-
-    /// Smooth outline in the sheet's local coordinates. Sampled every ~2pt from the same curve
-    /// as the columns, with the window's corner radius on an end that is still window-shaped.
-    /// At t = 1 the path is the tab rect.
-    private func outlinePath(t: CGFloat) -> CGPath {
-        let left = edge(u: 0, t: t)
-        let right = edge(u: 1, t: t)
-        let span = max(right.x - left.x, CGFloat(1))
-        let steps = max(Int(ceil(Double(span / 2))), 1)
-        sampleBuffer.removeAll(keepingCapacity: true)
-        if sampleBuffer.capacity < steps + 1 {
-            sampleBuffer.reserveCapacity(steps + 1)
-        }
-        for i in 0...steps {
-            sampleBuffer.append(edge(u: CGFloat(i) / CGFloat(steps), t: t))
-        }
-        var leftR = min(endRadius(height: left.top - left.bottom), (left.top - left.bottom) / 2, span / 2)
-        var rightR = min(endRadius(height: right.top - right.bottom), (right.top - right.bottom) / 2, span / 2)
-        if leftR + rightR > span, leftR + rightR > 0 {
-            let scale = span / (leftR + rightR)
-            leftR *= scale
-            rightR *= scale
-        }
-        let topStart = left.x + leftR
-        let topEnd = right.x - rightR
-        let ox = stageOrigin.x
-        let oy = stageOrigin.y
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: topStart - ox, y: left.top - oy))
-        for pt in sampleBuffer where pt.x > topStart + 0.01 && pt.x < topEnd - 0.01 {
-            path.addLine(to: CGPoint(x: pt.x - ox, y: pt.top - oy))
-        }
-        path.addLine(to: CGPoint(x: topEnd - ox, y: right.top - oy))
-        if rightR > 0.5 {
-            path.addArc(
-                center: CGPoint(x: right.x - rightR - ox, y: right.top - rightR - oy),
-                radius: rightR,
-                startAngle: CGFloat.pi / 2,
-                endAngle: 0,
-                clockwise: true
-            )
-            path.addLine(to: CGPoint(x: right.x - ox, y: right.bottom + rightR - oy))
-            path.addArc(
-                center: CGPoint(x: right.x - rightR - ox, y: right.bottom + rightR - oy),
-                radius: rightR,
-                startAngle: 0,
-                endAngle: -CGFloat.pi / 2,
-                clockwise: true
-            )
-        } else {
-            path.addLine(to: CGPoint(x: right.x - ox, y: right.bottom - oy))
-        }
-        for pt in sampleBuffer.reversed() where pt.x > topStart + 0.01 && pt.x < topEnd - 0.01 {
-            path.addLine(to: CGPoint(x: pt.x - ox, y: pt.bottom - oy))
-        }
-        path.addLine(to: CGPoint(x: topStart - ox, y: left.bottom - oy))
-        if leftR > 0.5 {
-            path.addArc(
-                center: CGPoint(x: left.x + leftR - ox, y: left.bottom + leftR - oy),
-                radius: leftR,
-                startAngle: -CGFloat.pi / 2,
-                endAngle: -CGFloat.pi,
-                clockwise: true
-            )
-            path.addLine(to: CGPoint(x: left.x - ox, y: left.top - leftR - oy))
-            path.addArc(
-                center: CGPoint(x: left.x + leftR - ox, y: left.top - leftR - oy),
-                radius: leftR,
-                startAngle: CGFloat.pi,
-                endAngle: CGFloat.pi / 2,
-                clockwise: true
-            )
-        } else {
-            path.addLine(to: CGPoint(x: left.x - ox, y: left.top - oy))
-        }
-        path.closeSubpath()
-        return path
-    }
-
-    /// Union of the window and the tab, plus room for the shadow. Clipped to the overlay.
-    private func stageRect(in hostBounds: CGRect) -> CGRect {
-        var stage = windowRect.union(tabRect).insetBy(dx: -Self.shadowPad, dy: -Self.shadowPad)
-        let clipped = stage.intersection(hostBounds)
-        if clipped.width > 2, clipped.height > 2 { stage = clipped }
-        if stage.width < 2 || stage.height < 2 { return hostBounds }
-        return stage
-    }
-
-    /// Full window radius while this end is still window-tall. Zero once it has reached the tab, so the tip lands on the tab rect.
-    private func endRadius(height: CGFloat) -> CGFloat {
-        let span = windowRect.height - tabRect.height
-        let likeness: CGFloat
-        if span.magnitude <= 1 {
-            likeness = height >= windowRect.height - 0.5 ? 1 : 0
-        } else {
-            likeness = min(CGFloat(1), max(CGFloat(0), (height - tabRect.height) / span))
-        }
-        return cornerRadius * likeness
-    }
-
-    /// 1 until the last 6% of the tuck, then down to 0 so the funnel dissolves into the tab.
+    /// 1 until the last 6% of the tuck, then down to 0 so the overlay meets the tab's opacity.
     private static func tipFade(_ t: CGFloat) -> CGFloat {
-        if t <= tipFadeStart { return 1 }
+        let start = CGFloat(0.94)
+        if t <= start { return 1 }
         if t >= 1 { return 0 }
-        return (1 - t) / (1 - tipFadeStart)
-    }
-
-    /// Theme-frame layers usually report 0; the window server does the clipping. 16pt matches the compact toolbar window.
-    private static func cornerRadius(of window: NSWindow) -> CGFloat {
-        var view: NSView? = window.contentView
-        while let current = view {
-            if let radius = current.layer?.cornerRadius, radius > 1 { return radius }
-            view = current.superview
-        }
-        return 16
-    }
-
-    /// Bend, then slide, with the two overlapping. `u` is 0 at the far (left) edge and 1 next to the tab.
-    /// Columns nearer the tab start and finish the slide sooner, so the far edge travels the path last.
-    private static func mix(u: CGFloat, t: CGFloat, from a: CGFloat, mid: CGFloat, to b: CGFloat) -> CGFloat {
-        if t <= 0 { return a }
-        if t >= 1 { return b }
-        let bent = lerp(a, mid, bendAmount(u: u, t: t))
-        return lerp(bent, b, slideAmount(u: u, t: t))
-    }
-
-    /// Ease-out over roughly t = 0...0.45. The far edge lags a little so the bend pours toward the tab.
-    private static func bendAmount(u: CGFloat, t: CGFloat) -> CGFloat {
-        let distance = CGFloat(1) - min(CGFloat(1), max(CGFloat(0), u))
-        let start = distance * CGFloat(0.10)
-        return easeOutBend(segment(t, from: start, to: CGFloat(0.45)))
-    }
-
-    /// Ease-in over a window inside t = 0.3...1. Near the tab the window is earlier and shorter.
-    private static func slideAmount(u: CGFloat, t: CGFloat) -> CGFloat {
-        let distance = CGFloat(1) - min(CGFloat(1), max(CGFloat(0), u))
-        let start = CGFloat(0.30) + distance * CGFloat(0.12)
-        let end = CGFloat(0.82) + distance * CGFloat(0.18)
-        return easeInTravel(segment(t, from: start, to: end))
-    }
-
-    private static func segment(_ t: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
-        let span = end - start
-        if span <= CGFloat(0.0001) { return t >= end ? 1 : 0 }
-        if t <= start { return 0 }
-        if t >= end { return 1 }
-        return (t - start) / span
-    }
-
-    private static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
-        a + (b - a) * t
-    }
-
-    /// Reduce-motion crossfade. cubic-bezier(0.4, 0, 0.2, 1).
-    private static func ease(_ x: CGFloat) -> CGFloat {
-        unitBezier(x, x1: 0.4, y1: 0, x2: 0.2, y2: 1)
-    }
-
-    /// Bend: fast at first, then it settles. cubic-bezier(0.16, 1, 0.3, 1).
-    private static func easeOutBend(_ x: CGFloat) -> CGFloat {
-        unitBezier(x, x1: 0.16, y1: 1, x2: 0.3, y2: 1)
-    }
-
-    /// Slide into the tab: slow, then it accelerates. cubic-bezier(0.55, 0, 0.85, 0.35).
-    private static func easeInTravel(_ x: CGFloat) -> CGFloat {
-        unitBezier(x, x1: 0.55, y1: 0, x2: 0.85, y2: 0.35)
-    }
-
-    private static func unitBezier(_ x: CGFloat, x1: CGFloat, y1: CGFloat, x2: CGFloat, y2: CGFloat) -> CGFloat {
-        if x <= 0 { return 0 }
-        if x >= 1 { return 1 }
-        var t = x
-        for _ in 0..<8 {
-            let delta = bezier(t, c1: x1, c2: x2) - x
-            if delta.magnitude < CGFloat(0.0001) { break }
-            let slope = bezierSlope(t, c1: x1, c2: x2)
-            if slope.magnitude < CGFloat(0.000001) { break }
-            t = min(CGFloat(1), max(CGFloat(0), t - delta / slope))
-        }
-        if (bezier(t, c1: x1, c2: x2) - x).magnitude > CGFloat(0.001) {
-            var lo = CGFloat(0)
-            var hi = CGFloat(1)
-            for _ in 0..<16 {
-                let mid = (lo + hi) / 2
-                if bezier(mid, c1: x1, c2: x2) < x { lo = mid } else { hi = mid }
-            }
-            t = (lo + hi) / 2
-        }
-        return bezier(t, c1: y1, c2: y2)
-    }
-
-    /// Cubic bezier component from (0,0) through controls `c1`, `c2` to (1,1).
-    private static func bezier(_ t: CGFloat, c1: CGFloat, c2: CGFloat) -> CGFloat {
-        let u = CGFloat(1) - t
-        return (3 * u * u * t * c1) + (3 * u * t * t * c2) + (t * t * t)
-    }
-
-    private static func bezierSlope(_ t: CGFloat, c1: CGFloat, c2: CGFloat) -> CGFloat {
-        let u = CGFloat(1) - t
-        return (3 * u * u * c1) + (6 * u * t * (c2 - c1)) + (3 * t * t * (CGFloat(1) - c2))
-    }
-
-    private static func smoothstep(_ t: CGFloat) -> CGFloat {
-        let x = min(CGFloat(1), max(CGFloat(0), t))
-        return x * x * (3 - 2 * x)
+        return (CGFloat(1) - t) / (CGFloat(1) - start)
     }
 
     private static func seconds(_ base: CFTimeInterval) -> CFTimeInterval {
         ProcessInfo.processInfo.environment["TOMAT_GENIE_SLOW"] == "1" ? base * 5 : base
     }
 
-    // MARK: - Layers
-
-    private static func makeColumns(_ image: CGImage, scale: CGFloat, count: Int) -> [CALayer] {
-        let n = CGFloat(count)
-        let unit = CGFloat(1) / n
-        var layers: [CALayer] = []
-        layers.reserveCapacity(count)
-        for index in 0..<count {
-            let layer = CALayer()
-            layer.contents = image
-            layer.contentsScale = scale
-            layer.contentsGravity = .resize
-            // Upright capture: y = 0 is the bottom of the window.
-            layer.contentsRect = CGRect(x: CGFloat(index) * unit, y: CGFloat(0), width: unit, height: CGFloat(1))
-            layer.anchorPoint = CGPoint(x: CGFloat(0.5), y: CGFloat(0.5))
-            layer.magnificationFilter = .linear
-            layer.minificationFilter = .linear
-            layer.isOpaque = false
-            layer.shouldRasterize = false
-            Self.plainEdges(layer)
-            Self.suppressActions(layer)
-            layers.append(layer)
-        }
-        return layers
+    private static func overlayFrame(window: NSRect, tab: NSRect) -> NSRect {
+        window.union(tab).insetBy(dx: CGFloat(-4), dy: CGFloat(-4))
     }
 
-    private static func imageLayer(_ image: CGImage, scale: CGFloat, rect: CGRect) -> CALayer {
-        let layer = CALayer()
-        layer.contents = image
-        layer.contentsScale = scale
-        layer.contentsGravity = .resize
-        layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-        layer.anchorPoint = CGPoint(x: CGFloat(0.5), y: CGFloat(0.5))
-        layer.bounds = CGRect(x: 0, y: 0, width: rect.width, height: rect.height)
-        layer.position = CGPoint(x: rect.midX, y: rect.midY)
-        layer.magnificationFilter = .linear
-        layer.minificationFilter = .linear
-        layer.isOpaque = false
-        layer.shouldRasterize = false
-        Self.plainEdges(layer)
-        Self.suppressActions(layer)
-        return layer
+    /// Screen points (origin bottom-left) into the overlay, which is not flipped.
+    private static func local(_ rect: CGRect, overlay: CGRect) -> CGRect {
+        CGRect(
+            x: rect.minX - overlay.minX,
+            y: rect.minY - overlay.minY,
+            width: rect.width,
+            height: rect.height
+        )
     }
 
-    /// Core Animation's default action is a 0.25s implicit animation. NSNull in the actions
-    /// dictionary tells it to leave the property alone. `setValue` is how Swift can store
-    /// NSNull there; the typed dictionary only accepts CAAction.
-    private static func suppressActions(_ layer: CALayer) {
-        layer.setValue([
-            "position": NSNull(),
-            "bounds": NSNull(),
-            "contentsRect": NSNull(),
-            "path": NSNull(),
-            "opacity": NSNull(),
-            "shadowOpacity": NSNull(),
-            "shadowPath": NSNull(),
-        ] as [String: Any], forKey: "actions")
-    }
-
-    /// Soften the funnel's top and bottom. Left and right stay hard so the 1px overlap
-    /// doesn't pick up a dark antialiased seam.
-    private static func plainEdges(_ layer: CALayer) {
-        layer.allowsEdgeAntialiasing = true
-        layer.edgeAntialiasingMask = [.layerTopEdge, .layerBottomEdge]
-        layer.shouldRasterize = false
-        layer.shadowOpacity = 0
-        layer.shadowRadius = 0
-        layer.borderWidth = 0
-        layer.masksToBounds = false
-    }
-
-    // MARK: - Snapshot and coordinates
-
-    /// The hosting view's layer, not `cacheDisplay` on the theme frame. cacheDisplay redraws
-    /// CoreText into a context whose flippedness doesn't match, so glyphs come out upside
-    /// down while the layout stays put. The bitmap is not flipped again after this render.
-    private static func capture(_ window: NSWindow) -> Shot? {
+    /// `cacheDisplay` on the content view's superview. That view is not the flipped theme frame,
+    /// and the bitmap is not flipped again. No screen-capture permission.
+    private static func captureWindow(_ window: NSWindow) -> CGImage? {
         window.displayIfNeeded()
-        guard let view = window.contentView else { return nil }
+        guard let content = window.contentView else { return nil }
+        let view = content.superview ?? content
         view.layoutSubtreeIfNeeded()
-        view.displayIfNeeded()
-        if ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" {
-            appendLog("capture: contentView.isFlipped \(view.isFlipped)\n")
-        }
-        let scale = max(window.screen?.backingScaleFactor ?? window.backingScaleFactor, CGFloat(1))
-        guard let image = snapshotView(view, scale: scale) else { return nil }
-        return Shot(image: image, scale: scale)
+        let bounds = view.bounds
+        guard bounds.width > 1, bounds.height > 1 else { return nil }
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        view.cacheDisplay(in: bounds, to: rep)
+        return rep.cgImage
     }
 
     /// `layer.render(in:)` with the context flipped once (translate by height, scale y by -1)
-    /// so the top of the view is the top row of the image.
+    /// so the top of the view is the top row of the image. Settings theme previews use this.
     static func snapshotView(_ view: NSView, scale: CGFloat) -> CGImage? {
         let bounds = view.bounds
         guard bounds.width > 1, bounds.height > 1 else { return nil }
@@ -831,144 +454,32 @@ final class GenieAnimator {
         return context.makeImage()
     }
 
-    private static func screenBounds(window: NSWindow, tab: NSRect) -> NSRect {
-        let screen = (window.screen ?? NSScreen.main)?.frame ?? window.frame
-        return screen.union(window.frame).union(tab)
-    }
-
-    /// Screen points (origin bottom-left) into the overlay view. Subtracts the overlay frame origin.
-    /// A flipped view measures y from its top; `GenieSurface` is not flipped.
-    private static func viewRect(_ screenRect: NSRect, overlayFrame: NSRect, flipped: Bool, viewHeight: CGFloat) -> CGRect {
-        let x = screenRect.minX - overlayFrame.minX
-        let y = flipped
-            ? viewHeight - (screenRect.maxY - overlayFrame.minY)
-            : screenRect.minY - overlayFrame.minY
-        return CGRect(x: x, y: y, width: screenRect.width, height: screenRect.height)
-    }
-
-    // MARK: - Self-test frames
+    // MARK: - Self-test log
 
     private static let dumpDirectory = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
 
-    /// Clears a previous run's output. No-op unless a diagnostic env var is set.
     static func prepareSelfTestOutput() {
         guard diagnosticsEnabled else { return }
         try? FileManager.default.removeItem(at: dumpDirectory)
         try? FileManager.default.createDirectory(at: dumpDirectory, withIntermediateDirectories: true)
     }
 
-    private func beginDump(shot: Shot, windowFrame: NSRect, screenFrame: NSRect, tab: NSRect, panel: NSWindow, hiding: Bool) {
-        dumpTick = 0
-        dumpLabel = hiding ? "hide" : "open"
-        try? FileManager.default.createDirectory(at: Self.dumpDirectory, withIntermediateDirectories: true)
-        let scale = max(panel.backingScaleFactor, CGFloat(1))
-        Self.appendLog(
-            """
-            \(dumpLabel)
-            window: \(Self.rectString(windowFrame))
-            tab: \(Self.rectString(tab))
-            overlay: \(Self.rectString(panel.frame))
-            screen: \(Self.rectString(screenFrame))
-            backingScale: \(String(format: "%.2f", Double(scale)))
-            capture: \(Self.rectString(captureRect))
-
-            """
-        )
-        writePNG(shot.image, name: hiding ? "snapshot-hide.png" : "snapshot-open.png")
-    }
-
-    /// Counts display-link ticks. Every third one copies the overlay; PNG encoding happens off this callback.
-    /// `dt` is the gap since the previous target timestamp, in seconds.
-    private func recordDump(dt: CFTimeInterval, raw: CGFloat, eased: CGFloat, pose: CGFloat) {
-        dumpTick += 1
-        Self.appendLog(String(
-            format: "tick %d dt %.4f raw %.4f eased %.4f pose %.4f\n",
-            dumpTick, dt, Double(raw), Double(eased), Double(pose)
-        ))
-        guard dumpTick % 3 == 0 else { return }
-        renderOverlay(index: dumpTick / 3)
-    }
-
-    private func renderOverlay(index: Int) {
-        guard let host = overlay?.contentView, let layer = host.layer else {
-            Self.appendLog("tick \(dumpTick) render skipped: no layer\n")
-            return
-        }
-        let rect = captureRect.width > 2 ? captureRect : host.bounds
-        let scale = max(overlay?.backingScaleFactor ?? CGFloat(1), CGFloat(1))
-        let pixelsWide = Int(ceil(Double(rect.width * scale)))
-        let pixelsHigh = Int(ceil(Double(rect.height * scale)))
-        guard pixelsWide > 0, pixelsHigh > 0 else { return }
-        guard let context = CGContext(
-            data: nil,
-            width: pixelsWide,
-            height: pixelsHigh,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            Self.appendLog("tick \(dumpTick) render skipped: no context\n")
-            return
-        }
-        // Point space, origin bottom-left, same as the unflipped overlay. Only the genie rect is copied.
-        context.scaleBy(x: scale, y: scale)
-        context.setFillColor(NSColor(white: 0.5, alpha: 1).cgColor)
-        context.fill(CGRect(origin: .zero, size: rect.size))
-        context.translateBy(x: -rect.minX, y: -rect.minY)
-        layer.render(in: context)
-        guard let image = context.makeImage() else {
-            Self.appendLog("tick \(dumpTick) render skipped: no image\n")
-            return
-        }
-        let name = "\(dumpLabel)-\(String(format: "%03d", index)).png"
-        writePNG(image, name: name)
-    }
-
-    private func writePNG(_ image: CGImage, name: String) {
-        let url = Self.dumpDirectory.appendingPathComponent(name)
-        // The bitmap is already copied. Encoding and the disk write used to run on the display-link
-        // callback and bunch the next tick up against this one.
-        Self.encodeQueue.async {
-            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
-            CGImageDestinationAddImage(dest, image, nil)
-            CGImageDestinationFinalize(dest)
-        }
-    }
-
-    /// Writes the timing-mode summary. Called after the display link has stopped.
-    private func reportTiming() {
-        let count = tickDts.count
-        let maxDt = tickDts.max() ?? 0
-        let over = tickDts.reduce(into: 0) { $0 += $1 > 0.020 ? 1 : 0 }
-        let rest = tickDts.dropFirst()
-        let maxAfter = rest.max() ?? 0
-        let overAfter = rest.reduce(into: 0) { $0 += $1 > 0.020 ? 1 : 0 }
-        var text = "\(dumpLabel)\n"
-        text.reserveCapacity(count * 16 + 160)
-        for dt in tickDts {
-            text += String(format: "dt %.4f\n", dt)
-        }
-        text += String(
-            format: "max dt %.4f\ndts over 20ms: %d\nmax dt after first %.4f\ndts over 20ms after first: %d\n",
-            maxDt, over, maxAfter, overAfter
-        )
-        Self.appendLog(text)
-        if let data = text.data(using: .utf8) {
-            try? FileHandle.standardOutput.write(contentsOf: data)
-        }
-    }
-
-    /// One line in `/tmp/tomat-genie/log.txt`. Used by the diagnostic launches only.
     static func noteSelfTest(_ text: String) {
         guard diagnosticsEnabled else { return }
         appendLog(text)
     }
 
+    private func writePNG(_ image: CGImage, name: String) {
+        let url = Self.dumpDirectory.appendingPathComponent(name)
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+    }
+
     private static func appendLog(_ text: String) {
         guard let data = text.data(using: .utf8) else { return }
-        try? FileManager.default.createDirectory(at: Self.dumpDirectory, withIntermediateDirectories: true)
-        let url = Self.dumpDirectory.appendingPathComponent("log.txt")
+        try? FileManager.default.createDirectory(at: dumpDirectory, withIntermediateDirectories: true)
+        let url = dumpDirectory.appendingPathComponent("log.txt")
         if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
             do {
@@ -981,16 +492,4 @@ final class GenieAnimator {
             try? data.write(to: url)
         }
     }
-
-    private static func rectString(_ rect: NSRect) -> String {
-        String(
-            format: "%.2f,%.2f %.2fx%.2f",
-            Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height)
-        )
-    }
-}
-
-/// Overlay content. y increases upward, matching screen coordinates.
-private final class GenieSurface: NSView {
-    override var isFlipped: Bool { false }
 }
