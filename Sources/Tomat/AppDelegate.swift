@@ -27,6 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var geniePhase: GeniePhase = .idle
     private var genieToken = 0
     private let genieAnimator = GenieAnimator()
+    /// `TOMAT_GENIE_SELFTEST=1` plays hide, then open, then quits. Nil in normal launches.
+    private enum GenieSelfTest { case hideThenOpen, quitAfterOpen }
+    private var genieSelfTest: GenieSelfTest?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
@@ -57,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         HotKeyCenter.shared.apply(HotkeyPreset(rawValue: Pref.string(Pref.hotkey)) ?? .off)
 
         showMain()
+        scheduleGenieSelfTestIfRequested()
 
         #if DEV_TOOLS
         if ProcessInfo.processInfo.environment["TOMAT_DEBUG_CHROME"] != nil {
@@ -226,19 +230,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         presentingExpandedList = false
         miniHeldOpen = false
         sideTab?.sync(sessionActive: timer.isActive)
+        guard genieSelfTest == .hideThenOpen else { return }
+        genieSelfTest = .quitAfterOpen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated {
+                guard let app = AppDelegate.shared, app.genieSelfTest == .quitAfterOpen else { return }
+                app.revealFromSideTab()
+                if app.geniePhase != .revealing {
+                    app.genieSelfTest = nil
+                    NSApp.terminate(nil)
+                }
+            }
+        }
     }
 
     private func finishReveal() {
         guard geniePhase == .revealing else { return }
+        let testing = genieSelfTest == .quitAfterOpen
         withoutAnimation {
             self.mainWindow.alphaValue = CGFloat(1)
             self.mainWindow.level = .normal
             NSApp.activate(ignoringOtherApps: true)
             self.mainWindow.makeKeyAndOrderFront(nil)
             self.applyLayout(animate: false)
-            self.restoreFrameAutosave()
+            // The self-test must not write the autosaved frame back over the user's window.
+            if !testing { self.restoreFrameAutosave() }
         }
         geniePhase = .idle
+        guard testing else { return }
+        genieSelfTest = nil
+        // The animator still has to drop the overlay after this returns.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { NSApp.terminate(nil) }
+        }
+    }
+
+    /// `TOMAT_GENIE_SELFTEST=1`: after the window is up, genie it into the side tab and back out, then quit.
+    /// Compiled in every build. Does nothing unless that variable is set.
+    private func scheduleGenieSelfTestIfRequested() {
+        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            MainActor.assumeIsolated { AppDelegate.shared?.runGenieSelfTest() }
+        }
+    }
+
+    private func runGenieSelfTest() {
+        GenieAnimator.prepareSelfTestOutput()
+        if timer.tasks.isEmpty {
+            timer.useSampleTasks([
+                TaskItem(title: "One way", minutes: 25),
+                TaskItem(title: "Reply emails", minutes: 45),
+                TaskItem(title: "Vitamin", minutes: 5, done: true),
+            ])
+        }
+        forceSideTabInMemory()
+        genieSelfTest = .hideThenOpen
+        // Show the list while the session is still idle, so refreshChrome does not tuck first.
+        let tasksLayout: WindowLayout? = .tasks
+        if WindowLayout.forced != tasksLayout { WindowLayout.forced = .tasks }
+        mainWindow.level = .normal
+        mainWindow.alphaValue = CGFloat(1)
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+        applyLayout(animate: false)
+        mainWindow.contentView?.layoutSubtreeIfNeeded()
+        // Let SwiftUI paint the tasks before the snapshot. The session stays idle during this.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        mainWindow.displayIfNeeded()
+        timer.start()
+        if geniePhase == .idle, genieSelfTest == .hideThenOpen { tuckIntoSideTab() }
+        // A capture failure finishes the hide before tuckIntoSideTab returns. That path
+        // already scheduled the open. Only bail out when the hide never started.
+        if geniePhase != .tucking && genieSelfTest != .quitAfterOpen {
+            genieSelfTest = nil
+            GenieAnimator.noteSelfTest("self-test: hide did not start\n")
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { NSApp.terminate(nil) }
+            }
+        }
+    }
+
+    /// Argument-domain value. Reads see Side tab; the preferences file is not written.
+    private func forceSideTabInMemory() {
+        let name = UserDefaults.argumentDomain
+        var domain = UserDefaults.standard.volatileDomain(forName: name)
+        domain[Pref.miniStyle] = Pref.MiniStyle.sideTab
+        UserDefaults.standard.setVolatileDomain(domain, forName: name)
     }
 
     private func sideTabFrame() -> NSRect {

@@ -27,12 +27,17 @@ final class GenieAnimator {
     private var startedAt: CFTimeInterval?
     private var running = false
     private var onFinish: (() -> Void)?
+    /// Set at launch. Frame dumps stay off unless `TOMAT_GENIE_SELFTEST=1`.
+    private let dumpFrames = ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1"
+    private var dumpTick = 0
+    private var dumpLabel = "hide"
 
     /// Snapshot, hide the real window, and funnel the snapshot into `tab`.
     /// The completion runs with the window still ordered out. Frame and alpha are not touched.
     func hide(window: NSWindow, into tab: NSRect, reduceMotion: Bool, completion: @escaping () -> Void) {
         guard !running else { return }
         guard let shot = Self.capture(window) else {
+            if dumpFrames { Self.appendLog("hide capture failed\n") }
             window.alphaValue = CGFloat(0)
             window.orderOut(nil)
             completion()
@@ -49,6 +54,7 @@ final class GenieAnimator {
         window.displayIfNeeded()
         window.contentView?.layoutSubtreeIfNeeded()
         guard let shot = Self.capture(window) else {
+            if dumpFrames { Self.appendLog("open capture failed\n") }
             completion()
             return
         }
@@ -80,6 +86,7 @@ final class GenieAnimator {
     ) {
         let screen = Self.screenBounds(window: window, tab: tab)
         guard screen.width > 1, screen.height > 1, window.frame.width > 1, window.frame.height > 1 else {
+            if dumpFrames { Self.appendLog(hiding ? "hide skipped: empty frame\n" : "open skipped: empty frame\n") }
             if hiding {
                 window.alphaValue = CGFloat(0)
                 window.orderOut(nil)
@@ -113,6 +120,7 @@ final class GenieAnimator {
         host.layerContentsRedrawPolicy = .never
         panel.contentView = host
         guard let hostLayer = host.layer else {
+            if dumpFrames { Self.appendLog(hiding ? "hide skipped: no layer\n" : "open skipped: no layer\n") }
             if hiding {
                 window.alphaValue = CGFloat(0)
                 window.orderOut(nil)
@@ -150,6 +158,9 @@ final class GenieAnimator {
             for column in columns { hostLayer.addSublayer(column) }
             applyPose(hiding ? CGFloat(0) : CGFloat(1))
         }
+        // Captured before orderOut. An ordered-out window can lose its screen.
+        let dumpedWindow = window.frame
+        let dumpedScreen = (window.screen ?? NSScreen.main)?.frame ?? .zero
         // The real window is gone before the overlay is ordered in, so the two never composite together.
         window.alphaValue = CGFloat(0)
         window.orderOut(nil)
@@ -159,6 +170,9 @@ final class GenieAnimator {
 
         overlay = panel
         startedAt = nil
+        if dumpFrames {
+            beginDump(shot: shot, windowFrame: dumpedWindow, screenFrame: dumpedScreen, tab: tab, panel: panel, hiding: hiding)
+        }
         // macOS has no CADisplayLink(target:selector:). The view vends it (macOS 14+; deployment is 15).
         let link = host.displayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
@@ -172,21 +186,28 @@ final class GenieAnimator {
         guard now > 1 else { return }
         guard let startedAt else {
             self.startedAt = now
+            if dumpFrames {
+                let pose = crossfading ? (hiding ? CGFloat(1) : CGFloat(0)) : (hiding ? CGFloat(0) : CGFloat(1))
+                recordDump(raw: CGFloat(0), eased: CGFloat(0), pose: pose)
+            }
             return
         }
         let elapsed = max(0, now - startedAt)
         let raw = runDuration > 0 ? min(CGFloat(1), CGFloat(elapsed / runDuration)) : CGFloat(1)
         let eased = Self.easeInOut(raw)
+        let pose: CGFloat
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if crossfading {
-            let opacity = hiding ? (CGFloat(1) - eased) : eased
-            fadeLayer?.opacity = Float(opacity)
+            pose = hiding ? (CGFloat(1) - eased) : eased
+            fadeLayer?.opacity = Float(pose)
         } else {
             // Hide runs 0 → 1. Open is the same poses backwards.
-            applyPose(hiding ? eased : (CGFloat(1) - eased))
+            pose = hiding ? eased : (CGFloat(1) - eased)
+            applyPose(pose)
         }
         CATransaction.commit()
+        if dumpFrames { recordDump(raw: raw, eased: eased, pose: pose) }
         if raw >= 1 { finish() }
     }
 
@@ -390,6 +411,130 @@ final class GenieAnimator {
             ? viewHeight - (screenRect.maxY - overlayFrame.minY)
             : screenRect.minY - overlayFrame.minY
         return CGRect(x: x, y: y, width: screenRect.width, height: screenRect.height)
+    }
+
+    // MARK: - Self-test frames
+
+    private static let dumpDirectory = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
+
+    /// Clears a previous run's PNGs. No-op unless the self-test env var is set.
+    static func prepareSelfTestOutput() {
+        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" else { return }
+        try? FileManager.default.removeItem(at: dumpDirectory)
+        try? FileManager.default.createDirectory(at: dumpDirectory, withIntermediateDirectories: true)
+    }
+
+    private func beginDump(shot: Shot, windowFrame: NSRect, screenFrame: NSRect, tab: NSRect, panel: NSWindow, hiding: Bool) {
+        dumpTick = 0
+        dumpLabel = hiding ? "hide" : "open"
+        try? FileManager.default.createDirectory(at: Self.dumpDirectory, withIntermediateDirectories: true)
+        let scale = max(panel.backingScaleFactor, CGFloat(1))
+        Self.appendLog(
+            """
+            \(dumpLabel)
+            window: \(Self.rectString(windowFrame))
+            tab: \(Self.rectString(tab))
+            overlay: \(Self.rectString(panel.frame))
+            screen: \(Self.rectString(screenFrame))
+            backingScale: \(String(format: "%.2f", Double(scale)))
+
+            """
+        )
+        writePNG(shot.image, name: hiding ? "snapshot-hide.png" : "snapshot-open.png")
+    }
+
+    /// Counts display-link ticks. Every third one renders the overlay, after the pose for that tick.
+    private func recordDump(raw: CGFloat, eased: CGFloat, pose: CGFloat) {
+        dumpTick += 1
+        Self.appendLog(String(
+            format: "tick %d raw %.4f eased %.4f pose %.4f\n",
+            dumpTick, Double(raw), Double(eased), Double(pose)
+        ))
+        guard dumpTick % 3 == 0 else { return }
+        // PNG encoding is slow. Give that time back so the curve stays on the 0.45s clock.
+        let before = CACurrentMediaTime()
+        renderOverlay(index: dumpTick / 3)
+        if let startedAt {
+            self.startedAt = startedAt + (CACurrentMediaTime() - before)
+        }
+    }
+
+    private func renderOverlay(index: Int) {
+        guard let host = overlay?.contentView, let layer = host.layer else {
+            Self.appendLog("tick \(dumpTick) render skipped: no layer\n")
+            return
+        }
+        let bounds = host.bounds
+        let scale = max(overlay?.backingScaleFactor ?? CGFloat(1), CGFloat(1))
+        let pixelsWide = Int(ceil(Double(bounds.width * scale)))
+        let pixelsHigh = Int(ceil(Double(bounds.height * scale)))
+        guard pixelsWide > 0, pixelsHigh > 0 else { return }
+        guard let context = CGContext(
+            data: nil,
+            width: pixelsWide,
+            height: pixelsHigh,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            Self.appendLog("tick \(dumpTick) render skipped: no context\n")
+            return
+        }
+        // Point space, origin bottom-left, same as the unflipped overlay. Clear pixels keep the gray.
+        context.scaleBy(x: scale, y: scale)
+        context.setFillColor(NSColor(white: 0.5, alpha: 1).cgColor)
+        context.fill(bounds)
+        layer.render(in: context)
+        guard let image = context.makeImage() else {
+            Self.appendLog("tick \(dumpTick) render skipped: no image\n")
+            return
+        }
+        let name = "\(dumpLabel)-\(String(format: "%03d", index)).png"
+        writePNG(image, name: name)
+    }
+
+    private func writePNG(_ image: CGImage, name: String) {
+        guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            Self.appendLog("failed to encode \(name)\n")
+            return
+        }
+        let url = Self.dumpDirectory.appendingPathComponent(name)
+        do {
+            try data.write(to: url)
+        } catch {
+            Self.appendLog("failed to write \(name)\n")
+        }
+    }
+
+    /// One line in `/tmp/tomat-genie/log.txt`. Used by the self-test only.
+    static func noteSelfTest(_ text: String) {
+        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" else { return }
+        appendLog(text)
+    }
+
+    private static func appendLog(_ text: String) {
+        guard let data = text.data(using: .utf8) else { return }
+        try? FileManager.default.createDirectory(at: Self.dumpDirectory, withIntermediateDirectories: true)
+        let url = Self.dumpDirectory.appendingPathComponent("log.txt")
+        if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            do {
+                _ = try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } catch {
+                return
+            }
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    private static func rectString(_ rect: NSRect) -> String {
+        String(
+            format: "%.2f,%.2f %.2fx%.2f",
+            Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height)
+        )
     }
 }
 
