@@ -40,7 +40,8 @@ private struct KeysDevice: View {
     let tall: Bool
     @State private var rowWidth: CGFloat = 332
 
-    private var showGrille: Bool { (timer.isOvertime && !preview) || theme.grilleAlways }
+    /// LED's speaker is part of the key row. Graphite keeps the three keys in overtime too.
+    private var showGrille: Bool { theme.grilleAlways }
 
     /// Three keys + a grille 1.35× as wide, 2pt gaps.
     private var grilleWidth: CGFloat { max(0, (rowWidth - 3 * 2) / 4.35 * 1.35) }
@@ -94,7 +95,8 @@ private struct RadioDevice: View {
             TuningDial(theme: theme).frame(height: 40)
             ScreenContent(theme: theme, leading: true, clockSize: 44, showTicks: false, radioKeys: true,
                           baseHeight: 90, showHeader: false)
-                .padding(.top, 10) // the old VStack spacing, kept off the speaker so overtime can use 4pt
+                // Running keeps the old 10pt under the dial. Overtime pins its label 6pt below it.
+                .padding(.top, overtime ? 6 : 10)
                 .frame(minHeight: 90, maxHeight: tall ? .infinity : 90)
             // Taller windows share the extra height between the digits and the speaker.
             RadioGrille(theme: theme)
@@ -446,7 +448,8 @@ private struct ScreenContent: View {
     var body: some View {
         GeometryReader { geo in
             content(scale: scale(for: geo.size), height: geo.size.height)
-                .frame(width: geo.size.width, height: geo.size.height)
+                .frame(width: geo.size.width, height: geo.size.height,
+                       alignment: (radioKeys && showOvertime) ? .top : .center)
         }
     }
 
@@ -464,6 +467,8 @@ private struct ScreenContent: View {
 
     /// Gap between the overtime label, the digits, and the discard/include row.
     private static let overtimeSpacing: CGFloat = 6
+    /// Gap between discard and include.
+    private static let overtimeButtonSpacing: CGFloat = 8
     /// Buttons stay at least this far above the screen's bottom edge.
     private static let overtimeBottomInset: CGFloat = 10
 
@@ -485,8 +490,9 @@ private struct ScreenContent: View {
             if showOvertime {
                 // Date stays put. The label, digits, and buttons are one group, centered in
                 // whatever screen is left under the date. The 10pt inset keeps the buttons
-                // off the bezel when that leftover space is small.
-                Spacer(minLength: 0)
+                // off the bezel when that leftover space is small. Radio is the short screen:
+                // the group stays under the dial instead of centering up into it.
+                if !radioKeys { Spacer(minLength: 0) }
                 overtimeBlock(clockSize: overtimeFontSize(screenHeight: height, scale: k))
                 Spacer(minLength: 0)
             } else {
@@ -556,7 +562,7 @@ private struct ScreenContent: View {
                                size: clockSize, color: theme.text),
                      floatControls: true)
 
-            HStack(spacing: 6) {
+            HStack(spacing: Self.overtimeButtonSpacing) {
                 Pill(title: "discard", theme: theme) { timer.finish(includeOvertime: false) }
                 Pill(title: "include", theme: theme) { timer.finish(includeOvertime: true) }
             }
@@ -852,6 +858,7 @@ private struct TickMarks: View {
     }
 }
 
+/// Discard / include. A macOS capsule: light on the light devices, dark on the dark ones.
 private struct Pill: View {
     let title: String
     let theme: Theme
@@ -860,14 +867,49 @@ private struct Pill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(theme.text.opacity(0.8))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 5).strokeBorder(theme.dim.opacity(0.5), lineWidth: 1))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OvertimePillStyle(dark: theme.isDark))
+    }
+}
+
+private struct OvertimePillStyle: ButtonStyle {
+    let dark: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let fillTop: Color
+        let fillBottom: Color
+        let border: Color
+        let label: Color
+        if dark {
+            fillTop = Color.white.opacity(pressed ? 0.10 : 0.14)
+            fillBottom = Color.white.opacity(pressed ? 0.07 : 0.10)
+            border = Color.white.opacity(0.15)
+            label = Color.white.opacity(0.9)
+        } else {
+            fillTop = Color(white: pressed ? 0.94 : 0.99)
+            fillBottom = Color(white: pressed ? 0.90 : 0.95)
+            border = Color.black.opacity(0.12)
+            label = Color.black.opacity(0.85)
+        }
+        let shadowOpacity = pressed ? 0.06 : 0.12
+        let shadowRadius: CGFloat = pressed ? 1.0 : 2.5
+        let shadowY: CGFloat = pressed ? 0.5 : 1.0
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(label)
+            .padding(.horizontal, 14)
+            .frame(height: 26)
+            .background(
+                Capsule()
+                    .fill(LinearGradient(colors: [fillTop, fillBottom], startPoint: .top, endPoint: .bottom))
+                    .overlay(Capsule().strokeBorder(border, lineWidth: 1))
+            )
+            .shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
+            .scaleEffect((pressed && !reduceMotion) ? 0.97 : 1)
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.15), value: pressed)
     }
 }
 
