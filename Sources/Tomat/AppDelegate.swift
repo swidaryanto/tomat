@@ -55,15 +55,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         watchHover()
         observeTimer()
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { AppDelegate.shared?.refreshChrome() }
+            MainActor.assumeIsolated { AppDelegate.shared?.defaultsChanged() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppDelegate.shared?.sideTab?.relayout() }
         }
 
+        timer.onSessionStart = { [weak self] in self?.noteSessionStarted() }
         HotKeyCenter.shared.onPress = {
-            let timer = PomodoroTimer.shared
-            timer.toggle()
+            DevicePlay.press(PomodoroTimer.shared)
         }
         HotKeyCenter.shared.apply(HotkeyPreset(rawValue: Pref.string(Pref.hotkey)) ?? .off)
 
@@ -168,9 +168,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.level = .normal
     }
 
+    /// Play, the hotkey, and any other `start()`. Side-tab mode genies a window that is actually on screen.
+    /// A list the user opened from the tab stays up. The theme id is not an input.
+    private func noteSessionStarted() {
+        // Before SwiftUI can fold the list into focus layout. The genie snapshots this frame.
+        if Pref.showsSideTab() {
+            let tasks: WindowLayout? = .tasks
+            if WindowLayout.forced != tasks { WindowLayout.forced = .tasks }
+        }
+        sideTab?.sync(sessionActive: timer.isActive)
+        guard geniePhase == .idle else { return }
+        guard SideTabGenie.tucksOnSession(
+            sideTabMode: Pref.showsSideTab(),
+            sessionActive: timer.isActive,
+            windowVisible: windowCanGenie,
+            listHeldOpen: presentingExpandedList
+        ) else { return }
+        tuckIntoSideTab()
+    }
+
+    /// On screen with a real frame. Opacity is not a gate: a faded window still genies.
+    private var windowCanGenie: Bool {
+        let frame = mainWindow.frame
+        return mainWindow.isVisible
+            && frame.width.isFinite && frame.height.isFinite
+            && frame.width > 1 && frame.height > 1
+    }
+
     /// Funnel the open window into the side tab. Focus layout's frame is the mini strip, so it is never applied.
     private func tuckIntoSideTab() {
-        guard geniePhase == .idle, mainWindow.isVisible else { return }
+        guard geniePhase == .idle, windowCanGenie else { return }
         genieToken += 1
         let token = genieToken
         geniePhase = .tucking
@@ -299,9 +326,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// `TOMAT_GENIE_SELFTEST=1` or `TOMAT_GENIE_TIMING=1`: after the window is up, genie it into
-    /// the side tab and back out, then quit. Compiled in every build. Does nothing otherwise.
+    /// `TOMAT_GENIE_ALLTHEMES=1`: press each theme's play control, log the genie, then quit.
+    /// Otherwise `TOMAT_GENIE_SELFTEST=1` or `TOMAT_GENIE_TIMING=1` plays one hide and one open.
+    /// Compiled in every build. Does nothing otherwise.
     private func scheduleGenieSelfTestIfRequested() {
+        if ProcessInfo.processInfo.environment["TOMAT_GENIE_ALLTHEMES"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated { AppDelegate.shared?.runGenieAllThemesSelfTest() }
+            }
+            return
+        }
         guard GenieAnimator.diagnosticsEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             MainActor.assumeIsolated { AppDelegate.shared?.runGenieSelfTest() }
@@ -344,11 +378,110 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// One line per theme in `/tmp/tomat-genie/summary.txt`. Does not write the user's theme or tasks.
+    private func runGenieAllThemesSelfTest() {
+        let root = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let savedTheme = UserDefaults.standard.object(forKey: Pref.theme)
+        defer {
+            if let savedTheme {
+                UserDefaults.standard.set(savedTheme, forKey: Pref.theme)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Pref.theme)
+            }
+        }
+        if timer.tasks.isEmpty {
+            timer.useSampleTasks([TaskItem(title: "Notes", minutes: 5)])
+        }
+        forceSideTabInMemory()
+        genieSelfTest = nil
+        var lines: [String] = []
+        for theme in Theme.all {
+            settleGenieForNextTheme()
+            timer.pinIdleDuration(minutes: 5)
+            UserDefaults.standard.set(theme.id, forKey: Pref.theme)
+            mainWindow.alphaValue = CGFloat(1)
+            mainWindow.level = .normal
+            NSApp.activate(ignoringOtherApps: true)
+            mainWindow.makeKeyAndOrderFront(nil)
+            applyLayout(animate: false)
+            mainWindow.contentView?.layoutSubtreeIfNeeded()
+            mainWindow.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            mainWindow.displayIfNeeded()
+            _ = genieAnimator.consumeHidePlayed()
+            let control = pressThemePlayControl()
+            let deadline = Date().addingTimeInterval(2.5)
+            while geniePhase != .idle && Date() < deadline {
+                _ = RunLoop.main.run(mode: .common, before: Date().addingTimeInterval(0.05))
+            }
+            let played = genieAnimator.consumeHidePlayed()
+            let hidden = !mainWindow.isVisible
+            let tab = sideTab?.isShowing ?? false
+            lines.append(
+                "\(theme.id) control=\(control) genie=\(played ? "ran" : "skipped") window=\(hidden ? "hidden" : "visible") tab=\(tab ? "shown" : "hidden")"
+            )
+        }
+        settleGenieForNextTheme()
+        let text = lines.joined(separator: "\n") + "\n"
+        try? Data(text.utf8).write(to: root.appendingPathComponent("summary.txt"))
+        NSApp.terminate(nil)
+    }
+
+    /// Idle, on screen, side tab still forced. The next theme can press play again.
+    private func settleGenieForNextTheme() {
+        if geniePhase != .idle {
+            genieAnimator.cancel()
+            genieToken += 1
+            geniePhase = .idle
+        }
+        timer.reset()
+        miniSuppressed = false
+        presentingExpandedList = false
+        miniHeldOpen = false
+        mainWindow.alphaValue = CGFloat(1)
+        if !mainWindow.isVisible {
+            mainWindow.orderFront(nil)
+        }
+        sideTab?.sync(sessionActive: false)
+    }
+
+    /// The on-screen play control. Falls back to the same `start()` the control calls.
+    private func pressThemePlayControl() -> String {
+        let element = mainWindow.contentView.flatMap { Self.accessibilityElement(DevicePlay.accessibilityID, in: $0) }
+        if let element {
+            if let button = element as? NSButton {
+                button.performClick(nil)
+            } else {
+                _ = element.accessibilityPerformPress()
+            }
+            if timer.isRunning { return "pressed" }
+        }
+        DevicePlay.press(timer)
+        return element == nil ? "missing" : "fallback"
+    }
+
+    private static func accessibilityElement(_ identifier: String, in object: NSObject, depth: Int = 0) -> NSObject? {
+        if depth > 40 { return nil }
+        if object.accessibilityIdentifier() == identifier { return object }
+        for child in object.accessibilityChildren() ?? [] {
+            guard let child = child as? NSObject else { continue }
+            if let found = accessibilityElement(identifier, in: child, depth: depth + 1) { return found }
+        }
+        if let view = object as? NSView {
+            for sub in view.subviews {
+                if let found = accessibilityElement(identifier, in: sub, depth: depth + 1) { return found }
+            }
+        }
+        return nil
+    }
+
     /// `TOMAT_SIDETAB_SELFTEST=1`: paint the edge tab for every theme and state, then quit.
     /// Skipped when a genie diagnostic launch is already going to quit the process.
     private func scheduleSideTabSelfTestIfRequested() {
         guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] == "1" else { return }
         guard ProcessInfo.processInfo.environment["TOMAT_MAIN_SELFTEST"] != "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_ALLTHEMES"] != "1" else { return }
         guard !GenieAnimator.diagnosticsEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             MainActor.assumeIsolated {
@@ -363,6 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard ProcessInfo.processInfo.environment["TOMAT_MAIN_SELFTEST"] == "1" else { return }
         guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] != "1" else { return }
         guard ProcessInfo.processInfo.environment["TOMAT_SETTINGS_SELFTEST"] != "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_ALLTHEMES"] != "1" else { return }
         guard !GenieAnimator.diagnosticsEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             MainActor.assumeIsolated {
@@ -376,6 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Skipped when a genie diagnostic launch is already going to quit the process.
     private func scheduleSettingsSelfTestIfRequested() {
         guard ProcessInfo.processInfo.environment["TOMAT_SETTINGS_SELFTEST"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_ALLTHEMES"] != "1" else { return }
         guard ProcessInfo.processInfo.environment["TOMAT_SIDETAB_SELFTEST"] != "1" else { return }
         guard ProcessInfo.processInfo.environment["TOMAT_MAIN_SELFTEST"] != "1" else { return }
         guard !GenieAnimator.diagnosticsEnabled else { return }
@@ -749,7 +884,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let topLeft = NSPoint(x: mainWindow.frame.minX, y: mainWindow.frame.maxY)
         let theme = Theme.named(Pref.string(Pref.theme))
 
-        let titleBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
+        let measuredBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
+        let titleBar: CGFloat
+        if measuredBar.isFinite && measuredBar >= 0 && measuredBar <= 80 {
+            titleBar = measuredBar
+        } else {
+            titleBar = 38
+        }
         let minSize: NSSize
         let defaultSize: NSSize
         if layout == .focus {
@@ -766,8 +907,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             defaultSize = NSSize(width: width, height: timerNaturalSize.height)
         } else {
             // Whole device + "TASKS" header + one task row + toolbar must stay visible.
-            let device = NSHostingView(rootView: DeviceView(theme: theme)
-                .frame(width: ContentView.listWidth - 30).environment(timer)).fittingSize.height
+            // Cap the probe. An unbounded fitting height (some themes' flexible frames) used to
+            // resize the window past anything the genie snapshot can back, and the tuck was skipped.
+            let probe = NSHostingView(rootView: DeviceView(theme: theme)
+                .frame(width: ContentView.listWidth - 30).environment(timer))
+            probe.layoutSubtreeIfNeeded()
+            let measured = probe.fittingSize.height
+            let device: CGFloat
+            if measured.isFinite && measured > 1 {
+                device = min(measured, CGFloat(900))
+            } else {
+                device = 240
+            }
             minSize = NSSize(width: ContentView.listMinSize.width,
                              height: titleBar + 8 + device + 14 + 28 + 6 + 36 + 70)
             defaultSize = NSSize(width: ContentView.listWidth, height: ContentView.listDefaultHeight)
@@ -969,12 +1120,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     // MARK: - Keeping chrome in sync
 
+    /// True while a `withObservationTracking` pass is still armed. The callback fires once.
+    private var timerObservationArmed = false
+    private var timerObservationGeneration = 0
+
+    /// Theme changes post `UserDefaults.didChangeNotification` and used to call `refreshChrome`
+    /// without re-arming the one-shot tracker. A `start()` in that gap never reached the tuck.
+    private func defaultsChanged() {
+        if timerObservationArmed {
+            refreshChrome()
+        } else {
+            observeTimer()
+        }
+    }
+
     /// Re-runs whenever anything the menu bar/window depends on changes (4×/s while running).
     private func observeTimer() {
+        timerObservationGeneration += 1
+        let generation = timerObservationGeneration
+        timerObservationArmed = true
         withObservationTracking {
             refreshChrome()
         } onChange: {
-            Task { @MainActor in AppDelegate.shared?.observeTimer() }
+            MainActor.assumeIsolated {
+                guard let app = AppDelegate.shared, app.timerObservationGeneration == generation else { return }
+                app.timerObservationArmed = false
+            }
+            Task { @MainActor in
+                guard let app = AppDelegate.shared, app.timerObservationGeneration == generation else { return }
+                app.observeTimer()
+            }
         }
     }
 

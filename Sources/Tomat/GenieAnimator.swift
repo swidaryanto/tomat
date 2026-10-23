@@ -58,6 +58,8 @@ final class GenieAnimator {
     /// Previous tick's target timestamp, so the log can show the gap between frames.
     private var previousStamp: CFTimeInterval?
     private var running = false
+    /// A hide that started the funnel, not a capture miss that only ordered the window out.
+    private(set) var lastHidePlayed = false
     private var onFinish: (() -> Void)?
     /// Frame dumps. Off when timing mode is on, so the bitmap copy cannot skew the clock.
     private let dumpFrames: Bool = {
@@ -94,7 +96,9 @@ final class GenieAnimator {
         tabOpacity: CGFloat,
         completion: @escaping () -> Void
     ) {
-        guard !running else { return }
+        // A stuck run used to return here and leave the window on screen.
+        if running { cancel() }
+        lastHidePlayed = false
         guard let shot = Self.capture(window) else {
             if logs { Self.appendLog("hide capture failed\n") }
             window.alphaValue = CGFloat(0)
@@ -334,6 +338,14 @@ final class GenieAnimator {
         let link = host.displayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
+        if hiding { lastHidePlayed = true }
+    }
+
+    /// Self-test reads whether the last hide started the funnel, then clears the flag.
+    func consumeHidePlayed() -> Bool {
+        let played = lastHidePlayed
+        lastHidePlayed = false
+        return played
     }
 
     @objc private func step(_ link: CADisplayLink) {
@@ -798,10 +810,19 @@ final class GenieAnimator {
     /// so the top of the view is the top row of the image.
     static func snapshotView(_ view: NSView, scale: CGFloat) -> CGImage? {
         let bounds = view.bounds
-        guard bounds.width > 1, bounds.height > 1 else { return nil }
+        guard bounds.width > 1, bounds.height > 1,
+              bounds.width.isFinite, bounds.height.isFinite else { return nil }
         if view.layer == nil { view.wantsLayer = true }
         guard let layer = view.layer else { return nil }
-        let safeScale = max(scale, CGFloat(1))
+        let longest = max(bounds.width, bounds.height)
+        guard longest > 0 else { return nil }
+        // A theme that resized the window past a few thousand points still has to snapshot.
+        var safeScale = max(scale, CGFloat(1))
+        let maxEdge = CGFloat(4096)
+        if longest * safeScale > maxEdge {
+            safeScale = maxEdge / longest
+        }
+        guard safeScale.isFinite, safeScale > 0 else { return nil }
         let pixelsWide = Int(ceil(Double(bounds.width * safeScale)))
         let pixelsHigh = Int(ceil(Double(bounds.height * safeScale)))
         guard pixelsWide > 0, pixelsHigh > 0 else { return nil }
@@ -822,7 +843,18 @@ final class GenieAnimator {
 
     private static func screenBounds(window: NSWindow, tab: NSRect) -> NSRect {
         let screen = (window.screen ?? NSScreen.main)?.frame ?? window.frame
-        return screen.union(window.frame).union(tab)
+        var bounds = Self.usable(screen) ? screen : .zero
+        if Self.usable(window.frame) { bounds = bounds.union(window.frame) }
+        if Self.usable(tab) { bounds = bounds.union(tab) }
+        if Self.usable(bounds) { return bounds }
+        return Self.usable(screen) ? screen : window.frame
+    }
+
+    /// A non-finite frame (a bad theme measure) must not become the overlay's size.
+    private static func usable(_ rect: NSRect) -> Bool {
+        rect.origin.x.isFinite && rect.origin.y.isFinite
+            && rect.size.width.isFinite && rect.size.height.isFinite
+            && rect.size.width > 1 && rect.size.height > 1
     }
 
     /// Screen points (origin bottom-left) into the overlay view. Subtracts the overlay frame origin.

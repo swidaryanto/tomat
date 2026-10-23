@@ -193,6 +193,8 @@ final class SideTabController {
     }
 
     var pointerInside: Bool { root.pointerInside }
+    /// Self-test: the pill is on screen.
+    var isShowing: Bool { panel.isVisible }
 
     /// Where the main window shrinks to. Placement math, so it is valid before the panel is shown.
     func anchoredFrame() -> NSRect {

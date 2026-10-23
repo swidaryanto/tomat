@@ -185,6 +185,23 @@ private struct RadioGrille: View {
     }
 }
 
+/// Every theme's play control and the hotkey. `start()` is what tucks the window.
+@MainActor
+enum DevicePlay {
+    static let accessibilityID = "tomat-play"
+
+    static func press(_ timer: PomodoroTimer) {
+        timer.toggle()
+    }
+}
+
+private extension View {
+    func playControl() -> some View {
+        accessibilityIdentifier(DevicePlay.accessibilityID)
+            .accessibilityLabel("Start")
+    }
+}
+
 /// Knurled tuning knob that starts and pauses the timer.
 private struct RadioKnob: View {
     @Environment(PomodoroTimer.self) private var timer
@@ -193,13 +210,14 @@ private struct RadioKnob: View {
     var size: CGFloat = 56
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
                 .font(.system(size: size * 0.25, weight: .bold))
                 .foregroundStyle(theme.playIcon)
         }
         .buttonStyle(RadioKnobStyle(theme: theme, size: size))
         .frame(width: size, height: size)
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }
@@ -276,14 +294,17 @@ private struct StopwatchDevice: View {
                 .overlay(shell.strokeBorder(.black.opacity(0.08), lineWidth: 1))
                 .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
         )
+        // The tabs stick out of the body, but they have to sit inside this view or the click misses.
+        .padding(.top, Self.pusherHeight)
         .overlay(alignment: .top) {
             HStack(alignment: .top) {
                 Button { timer.adjust(minutes: -5) } label: { Text("−5") }
                     .buttonStyle(PusherStyle(face: Stopwatch.pusher, width: 52, sound: .minus))
                     .help("−5 minutes")
                 Spacer()
-                Button { timer.toggle() } label: { Text(timer.isRunning && !preview ? "STOP" : "START") }
+                Button { DevicePlay.press(timer) } label: { Text(timer.isRunning && !preview ? "STOP" : "START") }
                     .buttonStyle(PusherStyle(face: theme.playFace, width: 80, sound: .play))
+                    .playControl()
                     .help(timer.isRunning ? "Pause" : "Start")
                 Spacer()
                 Button { timer.adjust(minutes: 5) } label: { Text("+5") }
@@ -291,9 +312,8 @@ private struct StopwatchDevice: View {
                     .help("+5 minutes")
             }
             .padding(.horizontal, 40)
-            .offset(y: -Self.pusherHeight)
         }
-        .padding(.top, Self.pusherHeight + 12) // clear of the title bar
+        .padding(.top, 12) // clear of the title bar
     }
 }
 
@@ -368,12 +388,13 @@ private struct StopwatchPlayKey: View {
     let theme: Theme
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(theme.playIcon)
         }
         .buttonStyle(MiniKeyStyle(face: theme.playFace))
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }
@@ -1044,10 +1065,11 @@ private struct PlayKey: View {
     let shape: Theme.KeyShape
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill").foregroundStyle(theme.playIcon)
         }
         .keyStyle(face: theme.playFace, theme: theme, shape: shape, sound: .play)
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }
@@ -1293,7 +1315,7 @@ struct MinimalStrip: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.45))
                         .allowsHitTesting(false) // the rest of the strip still drags the window
-                    Button { timer.toggle() } label: {
+                    Button { DevicePlay.press(timer) } label: {
                         Image(systemName: timer.isRunning ? "pause.fill" : "play.fill")
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(.white)
@@ -1301,6 +1323,7 @@ struct MinimalStrip: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .playControl()
                     .help(timer.isRunning ? "Pause" : "Start")
                 }
                 .transition(.opacity)
@@ -1461,12 +1484,13 @@ private struct BrassKnob: View {
     var size: CGFloat = 38
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
                 .font(.system(size: size * 0.32, weight: .bold))
                 .foregroundStyle(Color(red: 0.27, green: 0.18, blue: 0.06))
         }
         .buttonStyle(KnobStyle(size: size))
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }

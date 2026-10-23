@@ -131,6 +131,9 @@ final class PomodoroTimer {
 
     // MARK: - Timer
 
+    /// Set by the app. `start()` calls it so every play control and the hotkey tuck the same way.
+    var onSessionStart: (@MainActor () -> Void)?
+
     func toggle() { isRunning ? pause() : start() }
 
     func start() {
@@ -143,6 +146,13 @@ final class PomodoroTimer {
         // .common so the clock keeps moving while the menu bar window is being interacted with.
         RunLoop.main.add(t, forMode: .common)
         ticker = t
+        onSessionStart?()
+    }
+
+    /// Self-test length. Does not rewrite a saved task.
+    func pinIdleDuration(minutes: Int) {
+        guard !isActive else { return }
+        duration = TimeInterval(max(DurationLimit.minimumMinutes, minutes) * 60)
     }
 
     func pause() {
