@@ -14,6 +14,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var mainWindow: NSWindow!
     private var mainContent: NSHostingController<AnyView>!
     private var settingsWindow: NSWindow?
+    /// Compact title-bar overlap, measured once before any page's form can change it.
+    private var settingsChromeInset: CGFloat = 38
+    private let settingsToolbar = SettingsTitleToolbar()
+    /// Set while applying a frame, so that layout cannot start a second resize.
+    private var settingsFitting = false
     private var sideTab: SideTabController?
     /// The mini strip was hidden because the side tab took its place.
     private var miniSuppressed = false
@@ -382,46 +387,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func showSettings() {
         if settingsWindow == nil {
-            let controller = NSHostingController(rootView: SettingsView(onPage: { page in
-                AppDelegate.shared?.fitSettingsWindow(to: page)
-            }).environment(timer))
-            controller.sizingOptions = [] // height comes from the form's fitting size, not the main window
-            let window = NSWindow(contentViewController: controller)
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 480, height: 480),
+                styleMask: [.titled, .closable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
             window.title = "Tomat Settings"
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
+            window.titleVisibility = .hidden // macOS 26 draws window.title large; the toolbar draws 13pt
             window.titlebarAppearsTransparent = true // one continuous background with the page
-            // Same empty compact toolbar as the main window: traffic lights and title sit further in from the edges.
-            window.toolbar = NSToolbar(identifier: "TomatSettings")
+            window.titlebarSeparatorStyle = .none
             window.toolbarStyle = .unifiedCompact
+            window.toolbar = settingsToolbar.makeToolbar()
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 480, height: 480))
-            window.center()
+            // Lay the toolbar out before any Form exists. A grouped Form is a scroll view,
+            // and on General that scroll view was growing the top safe area to ~88pt.
+            window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 480))
+            window.layoutIfNeeded()
+            let measured = window.frame.height - window.contentLayoutRect.height
+            let mainBar = mainWindow.frame.height - mainWindow.contentLayoutRect.height
+            let candidate = (20...70).contains(measured) ? measured : mainBar
+            settingsChromeInset = (20...70).contains(candidate) ? candidate : 38
+            let controller = NSHostingController(rootView: SettingsView(
+                topInset: settingsChromeInset,
+                onPage: { page in AppDelegate.shared?.fitSettingsWindow(to: page) }
+            ).environment(timer))
+            controller.sizingOptions = [] // height comes from the form's fitting size, not the main window
+            controller.safeAreaRegions = [] // pages must not add their own title-bar inset
+            window.contentViewController = controller
             settingsWindow = window
             fitSettingsWindow(to: .general)
+            window.center()
         }
         settingsWindow?.level = mainWindow.level // don't open behind a floating timer
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// General and Sounds are fixed forms. The window frame is that page's fitting height
-    /// plus the title bar, which fullSizeContentView draws over. Themes scrolls inside the General height.
+    /// General and Sounds are fixed forms. Themes keeps the General height and scrolls.
+    /// The top edge stays put. One resize per page change; the chrome inset is not read again.
     private func fitSettingsWindow(to page: SettingsView.Page) {
-        guard let window = settingsWindow else { return }
+        guard let window = settingsWindow, !settingsFitting else { return }
+        settingsFitting = true
+        defer { settingsFitting = false }
         let content = settingsContentHeight(page == .themes ? .general : page)
         guard content > 1 else { return }
-        let titleBar = window.frame.height - window.contentLayoutRect.height
         var frame = window.frame
-        let height = ceil(content + titleBar)
+        let height = ceil(content)
+        guard abs(frame.size.height - height) > 0.5 else { return }
         frame.origin.y += frame.size.height - height
         frame.size.height = height
-        window.setFrame(frame, display: true, animate: window.isVisible)
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduce || !window.isVisible {
+            window.setFrame(frame, display: true, animate: false)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.allowsImplicitAnimation = false
+                window.animator().setFrame(frame, display: true)
+            }
+        }
     }
 
-    /// Ideal height of one settings page at the form's width. Off-window, so the safe area is zero.
+    /// Ideal height of one settings page, including the constant title-bar padding.
     private func settingsContentHeight(_ page: SettingsView.Page) -> CGFloat {
-        let probe = NSHostingView(rootView: SettingsView(page: page).environment(timer))
+        let probe = NSHostingView(rootView: SettingsView(page: page, topInset: settingsChromeInset, fillsWindow: false).environment(timer))
         probe.frame.size.width = 480
         probe.layoutSubtreeIfNeeded()
         return probe.fittingSize.height
@@ -923,6 +955,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item.submenu = menu
         return item
     }
+}
+
+/// "Tomat Settings" at 13pt semibold, centered in the compact toolbar.
+/// The system title is hidden, so this label is the window title and the bar stays one height.
+private final class SettingsTitleToolbar: NSObject, NSToolbarDelegate {
+    static let titleID = NSToolbarItem.Identifier("tomatSettingsTitle")
+
+    func makeToolbar() -> NSToolbar {
+        let toolbar = NSToolbar(identifier: "TomatSettingsChrome")
+        toolbar.delegate = self
+        toolbar.centeredItemIdentifier = Self.titleID
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        toolbar.displayMode = .iconOnly
+        toolbar.showsBaselineSeparator = false
+        return toolbar
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard itemIdentifier == Self.titleID else { return nil }
+        let label = NSTextField(labelWithString: "Tomat Settings")
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byClipping
+        label.maximumNumberOfLines = 1
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.view = label
+        item.label = "Tomat Settings"
+        item.visibilityPriority = .high
+        return item
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [Self.titleID] }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [Self.titleID] }
 }
 
 /// Receives the main window's mouse-entered/exited events.

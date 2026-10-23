@@ -11,12 +11,23 @@ struct SettingsView: View {
     }
 
     @State private var page: Page
+    /// Constant gap under the traffic lights. The same on every page, so the tabs cannot jump.
+    var topInset: CGFloat
+    /// Live window fills the frame. Measurement uses the page's own height.
+    var fillsWindow: Bool
     /// Called when the user changes page, so the window can match that page's height.
     var onPage: (Page) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(page: Page = .general, onPage: @escaping (Page) -> Void = { _ in }) {
+    init(page: Page = .general, topInset: CGFloat = 0, fillsWindow: Bool = true, onPage: @escaping (Page) -> Void = { _ in }) {
         _page = State(initialValue: page)
+        self.topInset = topInset
+        self.fillsWindow = fillsWindow
         self.onPage = onPage
+    }
+
+    private var pageFade: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.25)
     }
 
     var body: some View {
@@ -26,21 +37,36 @@ struct SettingsView: View {
                 .padding(.top, 6) // just under the title bar
                 .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
 
-            switch page {
-            case .general:
-                SettingsForm { GeneralSection(); TimerSection() }
-                    .fixedSize(horizontal: false, vertical: true)
-            case .sounds:
-                SettingsForm { VolumeSection(); ChimeSection() }
-                    .fixedSize(horizontal: false, vertical: true)
-            case .themes:
-                ThemeSettings()
+            ZStack(alignment: .top) {
+                pageBody
+                    .id(page)
+                    .transition(.opacity)
             }
+            .frame(maxWidth: .infinity, maxHeight: fillsWindow ? .infinity : nil, alignment: .top)
+            .clipped()
+            .animation(pageFade, value: page)
         }
         .frame(width: 480, alignment: .top)
+        .padding(.top, topInset)
+        // The form must not add its own title-bar inset. That inset was taller on General
+        // (~88pt) than on Sounds and Themes, which pushed this control down.
+        .ignoresSafeArea()
         // White in light mode, near-black in dark (like System Settings); the form cards sit on it in grey.
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(Color(nsColor: .controlBackgroundColor).ignoresSafeArea())
         .onChange(of: page) { _, new in onPage(new) }
+    }
+
+    @ViewBuilder private var pageBody: some View {
+        switch page {
+        case .general:
+            SettingsForm { GeneralSection(); TimerSection() }
+                .fixedSize(horizontal: false, vertical: true)
+        case .sounds:
+            SettingsForm { VolumeSection(); ChimeSection() }
+                .fixedSize(horizontal: false, vertical: true)
+        case .themes:
+            ThemeSettings()
+        }
     }
 }
 
