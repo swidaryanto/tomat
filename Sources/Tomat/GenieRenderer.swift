@@ -14,18 +14,34 @@ final class GenieRenderer {
     /// The command buffer keeps using this after `present` returns. Replaced on the next draw.
     private var retainedVertices: MTLBuffer?
     let scale: CGFloat
+    /// `no-device`, `no-queue`, `shader`, or `pipeline` when `init` returns nil.
+    static var lastBootError = ""
+    static var lastBootDetail = ""
 
     init?(scale: CGFloat) {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+        Self.lastBootError = ""
+        Self.lastBootDetail = ""
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            Self.lastBootError = "no-device"
+            return nil
+        }
+        guard let queue = device.makeCommandQueue() else {
+            Self.lastBootError = "no-queue"
+            return nil
+        }
         self.device = device
         self.queue = queue
         self.scale = max(scale, CGFloat(1))
-        guard let pipeline = Self.makePipeline(device: device) else { return nil }
+        guard let pipeline = Self.makePipeline(device: device) else {
+            if Self.lastBootError.isEmpty { Self.lastBootError = "pipeline" }
+            return nil
+        }
         self.pipeline = pipeline
     }
 
-    func upload(_ image: CGImage) {
-        guard let packed = Self.topDownRGBA(image) else { return }
+    @discardableResult
+    func upload(_ image: CGImage) -> Bool {
+        guard let packed = Self.topDownRGBA(image) else { return false }
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba8Unorm,
             width: packed.width,
@@ -34,17 +50,20 @@ final class GenieRenderer {
         )
         desc.usage = [.shaderRead]
         desc.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: desc) else { return }
-        packed.bytes.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
+        guard let texture = device.makeTexture(descriptor: desc) else { return false }
+        let wrote = packed.bytes.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
             texture.replace(
                 region: MTLRegionMake2D(0, 0, packed.width, packed.height),
                 mipmapLevel: 0,
                 withBytes: base,
                 bytesPerRow: packed.width * 4
             )
+            return true
         }
+        guard wrote else { return false }
         self.texture = texture
+        return true
     }
 
     func configure(_ layer: CAMetalLayer, pointSize: CGSize) {
@@ -175,9 +194,18 @@ final class GenieRenderer {
     }
 
     private static func makePipeline(device: MTLDevice) -> MTLRenderPipelineState? {
-        guard let library = try? device.makeLibrary(source: shader, options: nil),
-              let vertex = library.makeFunction(name: "genieVertex"),
+        let library: MTLLibrary
+        do {
+            library = try device.makeLibrary(source: shader, options: nil)
+        } catch {
+            lastBootError = "shader"
+            let text = error.localizedDescription.replacingOccurrences(of: "\n", with: " ")
+            lastBootDetail = String(text.prefix(200))
+            return nil
+        }
+        guard let vertex = library.makeFunction(name: "genieVertex"),
               let fragment = library.makeFunction(name: "genieFragment") else {
+            lastBootError = "shader"
             return nil
         }
         let desc = MTLRenderPipelineDescriptor()
@@ -189,7 +217,14 @@ final class GenieRenderer {
         desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
         desc.colorAttachments[0].sourceAlphaBlendFactor = .one
         desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        return try? device.makeRenderPipelineState(descriptor: desc)
+        do {
+            return try device.makeRenderPipelineState(descriptor: desc)
+        } catch {
+            lastBootError = "pipeline"
+            let text = error.localizedDescription.replacingOccurrences(of: "\n", with: " ")
+            lastBootDetail = String(text.prefix(200))
+            return nil
+        }
     }
 
     /// CGContext memory is bottom-up. Flip while drawing so byte 0 is the top row, which is

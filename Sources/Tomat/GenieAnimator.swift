@@ -11,6 +11,8 @@ struct GenieRunStats {
     var whiteOutside: Int = 0
     var samplesSaved: Int = 0
     var finished: Bool = false
+    /// Why a run never drew. Empty when the clock actually ticked.
+    var reason: String = ""
 
     /// At least one measured gap. A single latch with no second tick does not count.
     var measured: Bool { !intervalsMs.isEmpty }
@@ -25,7 +27,8 @@ struct GenieRunStats {
         let p99Text = p99.isFinite ? String(format: "%.3f", p99) : "none"
         let maxText = String(format: "%.3f", maxDt)
         let state = finished ? "ran" : "skipped"
-        return "\(prefix) frames=\(ticks) p50=\(p50Text) p99=\(p99Text) max=\(maxText) dropped=\(dropped) \(gap) white=\(whiteOutside) samples=\(samplesSaved) \(state)"
+        let why = reason.isEmpty ? "" : " reason=\(reason)"
+        return "\(prefix) frames=\(ticks) p50=\(p50Text) p99=\(p99Text) max=\(maxText) dropped=\(dropped) \(gap) white=\(whiteOutside) samples=\(samplesSaved) \(state)\(why)"
     }
 }
 
@@ -45,6 +48,13 @@ final class GenieAnimator: NSObject {
     private var overlay: NSWindow?
     private var metalLayer: CAMetalLayer?
     private var link: CADisplayLink?
+    /// Backup clock. A transparent overlay's display link can stay silent; this still ticks in `.common`.
+    private var pulse: Timer?
+    private var clock: GenieClock?
+    /// The metal host. Kept alive for `NSView.displayLink`, which stops if the view is released.
+    private var surface: NSView?
+    /// The display link has invoked us, so the backup timer must not also advance the pose.
+    private var sawLink = false
     private var windowRect = CGRect.zero
     private var tabRect = CGRect.zero
     private var overlayPointSize = CGSize.zero
@@ -135,6 +145,9 @@ final class GenieAnimator: NSObject {
 
     /// Drop the overlay. The in-flight completion does not run.
     func cancel() {
+        if running, runStats.ticks == 0, runStats.reason.isEmpty {
+            runStats.reason = "link"
+        }
         running = false
         onFinish = nil
         stopLink()
@@ -194,19 +207,11 @@ final class GenieAnimator: NSObject {
         runStats = GenieRunStats()
         let frame = Self.overlayFrame(window: window.frame, tab: tab)
         guard frame.width > 1, frame.height > 1, window.frame.width > 1, window.frame.height > 1 else {
-            if hiding {
-                window.alphaValue = CGFloat(0)
-                window.orderOut(nil)
-            }
-            completion()
+            giveUp(reason: "frame", window: window, hiding: hiding, completion: completion)
             return
         }
         guard let image = Self.captureWindow(window) else {
-            if hiding {
-                window.alphaValue = CGFloat(0)
-                window.orderOut(nil)
-            }
-            completion()
+            giveUp(reason: "capture", window: window, hiding: hiding, completion: completion)
             return
         }
         let scale = max(window.screen?.backingScaleFactor ?? window.backingScaleFactor, CGFloat(1))
@@ -215,11 +220,12 @@ final class GenieAnimator: NSObject {
             rendererScale = scale
         }
         guard let renderer else {
-            if hiding {
-                window.alphaValue = CGFloat(0)
-                window.orderOut(nil)
-            }
-            completion()
+            let reason = GenieRenderer.lastBootError.isEmpty ? "renderer" : GenieRenderer.lastBootError
+            giveUp(reason: reason, window: window, hiding: hiding, completion: completion)
+            return
+        }
+        guard renderer.upload(image) else {
+            giveUp(reason: "upload", window: window, hiding: hiding, completion: completion)
             return
         }
 
@@ -247,10 +253,9 @@ final class GenieAnimator: NSObject {
         host.layer = metal
         host.layerContentsRedrawPolicy = .never
         panel.contentView = host
-        renderer.upload(image)
-        renderer.configure(metal, pointSize: frame.size)
         metal.isOpaque = false
         metal.backgroundColor = nil
+        metal.frame = host.bounds
 
         self.hiding = hiding
         self.crossfading = reduceMotion
@@ -261,6 +266,7 @@ final class GenieAnimator: NSObject {
         self.tabOpacity = min(CGFloat(1), max(CGFloat(0), tabOpacity))
         self.metalLayer = metal
         self.overlay = panel
+        self.surface = host
         self.onFinish = completion
         self.running = true
         self.pose = hiding ? CGFloat(0) : CGFloat(1)
@@ -269,11 +275,14 @@ final class GenieAnimator: NSObject {
         let full: CFTimeInterval = reduceMotion ? Self.crossfade : (hiding ? Self.hideDuration : Self.showDuration)
         runDuration = Self.seconds(full)
 
-        // Frame 0 is in the overlay before the real window goes away.
+        // The layer has to be in an on-screen window before it will vend a drawable.
+        // Frame 0 is flushed before the real window goes away.
+        panel.orderFrontRegardless()
+        host.layoutSubtreeIfNeeded()
+        renderer.configure(metal, pointSize: frame.size)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         drawPose()
-        panel.orderFrontRegardless()
         CATransaction.commit()
         CATransaction.flush()
         let overlayShown = CACurrentMediaTime()
@@ -286,25 +295,65 @@ final class GenieAnimator: NSObject {
             savePositionSamples(name)
         }
 
-        stopLink()
-        let screen = panel.screen ?? window.screen ?? NSScreen.main
-        let next: CADisplayLink
-        if let screen {
-            next = screen.displayLink(target: self, selector: #selector(step(_:)))
-        } else {
-            next = host.displayLink(target: self, selector: #selector(step(_:)))
-        }
-        next.add(to: .main, forMode: .common)
-        link = next
         startedAt = nil
         previousStamp = nil
+        startClock(on: host, screen: panel.screen ?? window.screen ?? NSScreen.main)
         if hiding { lastHidePlayed = true }
     }
 
-    @objc private func step(_ link: CADisplayLink) {
-        guard running, link === self.link else { return }
-        let now = link.targetTimestamp
-        guard now > 1 else { return }
+    /// Display link from the on-screen host, plus a 60Hz timer so a silent link still draws.
+    private func startClock(on host: NSView, screen: NSScreen?) {
+        stopLink()
+        sawLink = false
+        let clock = GenieClock()
+        clock.owner = self
+        self.clock = clock
+        if host.window != nil {
+            let next = host.displayLink(target: clock, selector: #selector(GenieClock.step(_:)))
+            next.add(to: .main, forMode: .common)
+            next.isPaused = false
+            link = next
+            Self.noteSelfTest("clock view\n")
+        } else if let screen {
+            let next = screen.displayLink(target: clock, selector: #selector(GenieClock.step(_:)))
+            next.add(to: .main, forMode: .common)
+            next.isPaused = false
+            link = next
+            Self.noteSelfTest("clock screen\n")
+        } else {
+            Self.noteSelfTest("clock timer\n")
+        }
+        let timer = Timer(timeInterval: 1.0 / 60.0, target: clock, selector: #selector(GenieClock.pulse(_:)), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        pulse = timer
+    }
+
+    nonisolated fileprivate func advanceFromLink(target: CFTimeInterval, stamp: CFTimeInterval) {
+        MainActor.assumeIsolated {
+            self.advanceFromLinkOnMain(target: target, stamp: stamp)
+        }
+    }
+
+    nonisolated fileprivate func advanceFromPulse(_ now: CFTimeInterval) {
+        MainActor.assumeIsolated {
+            self.advanceFromPulseOnMain(now)
+        }
+    }
+
+    private func advanceFromLinkOnMain(target: CFTimeInterval, stamp: CFTimeInterval) {
+        guard running else { return }
+        sawLink = true
+        let now = target > 1 ? target : (stamp > 1 ? stamp : CACurrentMediaTime())
+        advance(now: now)
+    }
+
+    private func advanceFromPulseOnMain(_ now: CFTimeInterval) {
+        guard running, !sawLink else { return }
+        advance(now: now)
+    }
+
+    private func advance(now: CFTimeInterval) {
+        guard running, now > 1 else { return }
         runStats.ticks += 1
         guard let startedAt else {
             self.startedAt = now
@@ -321,6 +370,21 @@ final class GenieAnimator: NSObject {
         pose = poseStart + (poseEnd - poseStart) * raw
         drawPose()
         if raw >= 1 { finish() }
+    }
+
+    private func giveUp(reason: String, window: NSWindow, hiding: Bool, completion: () -> Void) {
+        runStats.reason = reason
+        let detail = GenieRenderer.lastBootDetail
+        if detail.isEmpty {
+            Self.noteSelfTest("skip \(reason)\n")
+        } else {
+            Self.noteSelfTest("skip \(reason) \(detail)\n")
+        }
+        if hiding {
+            window.alphaValue = CGFloat(0)
+            window.orderOut(nil)
+        }
+        completion()
     }
 
     private func finish() {
@@ -379,6 +443,9 @@ final class GenieAnimator: NSObject {
     private func stopLink() {
         link?.invalidate()
         link = nil
+        pulse?.invalidate()
+        pulse = nil
+        clock = nil
     }
 
     private func removeOverlay() {
@@ -386,6 +453,7 @@ final class GenieAnimator: NSObject {
         overlay?.contentView?.layer = nil
         overlay = nil
         metalLayer = nil
+        surface = nil
     }
 
     /// 1 until the last 6% of the tuck, then down to 0 so the overlay meets the tab's opacity.
@@ -423,9 +491,16 @@ final class GenieAnimator: NSObject {
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
         guard bounds.width > 1, bounds.height > 1 else { return nil }
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
-        view.cacheDisplay(in: bounds, to: rep)
-        return rep.cgImage
+        if let rep = view.bitmapImageRepForCachingDisplay(in: bounds) {
+            view.cacheDisplay(in: bounds, to: rep)
+            if let image = rep.cgImage { return image }
+            var proposed = NSRect(x: 0, y: 0, width: CGFloat(rep.pixelsWide), height: CGFloat(rep.pixelsHigh))
+            if let image = rep.cgImage(forProposedRect: &proposed, context: nil, hints: nil) {
+                return image
+            }
+        }
+        let scale = max(window.backingScaleFactor, CGFloat(1))
+        return snapshotView(view, scale: scale)
     }
 
     /// `layer.render(in:)` with the context flipped once (translate by height, scale y by -1)
@@ -491,5 +566,19 @@ final class GenieAnimator: NSObject {
         } else {
             try? data.write(to: url)
         }
+    }
+}
+
+/// Not `@MainActor`. The display link and the backup timer both call this.
+/// An `@objc` method on the animator itself was isolated, and the link never arrived.
+final class GenieClock: NSObject {
+    nonisolated(unsafe) weak var owner: GenieAnimator?
+
+    @objc func step(_ link: CADisplayLink) {
+        owner?.advanceFromLink(target: link.targetTimestamp, stamp: link.timestamp)
+    }
+
+    @objc func pulse(_ timer: Timer) {
+        owner?.advanceFromPulse(CACurrentMediaTime())
     }
 }
