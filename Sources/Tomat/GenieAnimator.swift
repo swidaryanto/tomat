@@ -10,7 +10,8 @@ import QuartzCore
 @MainActor
 final class GenieAnimator {
     /// Vertical columns. Travel is horizontal, toward the tab on the right edge.
-    static let columnCount = 48
+    /// Enough slices that a 1px overlap hides the seam instead of reading as bars.
+    static let columnCount = 96
     static let duration: CFTimeInterval = 0.45
     static let crossfade: CFTimeInterval = 0.2
 
@@ -31,6 +32,8 @@ final class GenieAnimator {
     private let dumpFrames = ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1"
     private var dumpTick = 0
     private var dumpLabel = "hide"
+    /// One pixel, in points, so neighboring columns overlap instead of leaving a dark gap.
+    private var seam: CGFloat = 0
 
     /// Snapshot, hide the real window, and funnel the snapshot into `tab`.
     /// The completion runs with the window still ordered out. Frame and alpha are not touched.
@@ -132,6 +135,10 @@ final class GenieAnimator {
         hostLayer.backgroundColor = NSColor.clear.cgColor
         hostLayer.isOpaque = false
         hostLayer.masksToBounds = false
+        hostLayer.allowsEdgeAntialiasing = false
+        hostLayer.edgeAntialiasingMask = []
+        hostLayer.shadowOpacity = 0
+        hostLayer.borderWidth = 0
 
         let localWindow = Self.viewRect(window.frame, overlayFrame: panel.frame, flipped: host.isFlipped, viewHeight: host.bounds.height)
         let localTab = Self.viewRect(tab, overlayFrame: panel.frame, flipped: host.isFlipped, viewHeight: host.bounds.height)
@@ -143,6 +150,7 @@ final class GenieAnimator {
         self.onFinish = completion
         self.running = true
         runDuration = Self.seconds(reduceMotion ? Self.crossfade : Self.duration)
+        seam = CGFloat(1) / max(shot.scale, CGFloat(1))
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -194,7 +202,8 @@ final class GenieAnimator {
         }
         let elapsed = max(0, now - startedAt)
         let raw = runDuration > 0 ? min(CGFloat(1), CGFloat(elapsed / runDuration)) : CGFloat(1)
-        let eased = Self.easeInOut(raw)
+        // One curve only. The pose blend does not ease time a second time.
+        let eased = Self.ease(raw)
         let pose: CGFloat
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -202,8 +211,8 @@ final class GenieAnimator {
             pose = hiding ? (CGFloat(1) - eased) : eased
             fadeLayer?.opacity = Float(pose)
         } else {
-            // Hide runs 0 → 1. Open is the same poses backwards.
-            pose = hiding ? eased : (CGFloat(1) - eased)
+            // Hide eases in slightly (slow start). Open is that same curve run backwards.
+            pose = hiding ? eased : Self.ease(CGFloat(1) - raw)
             applyPose(pose)
         }
         CATransaction.commit()
@@ -259,6 +268,7 @@ final class GenieAnimator {
             let left = Self.edgeX(index, of: count, u: leftU, t: t, window: windowRect, tab: tabRect)
             let right = Self.edgeX(index + 1, of: count, u: rightU, t: t, window: windowRect, tab: tabRect)
             let width = max(right - left, CGFloat(0.5))
+            let drawn = width + seam
             let srcH = windowRect.height
             let dstH = tabRect.height
             let bend = Self.smoothstep(midU)
@@ -267,7 +277,7 @@ final class GenieAnimator {
             let height = max(Self.mix(u: midU, t: t, from: srcH, mid: midH, to: dstH), CGFloat(0.5))
             let y = Self.mix(u: midU, t: t, from: windowRect.midY, mid: midY, to: tabRect.midY)
             let column = columns[index]
-            column.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            column.bounds = CGRect(x: 0, y: 0, width: drawn, height: height)
             column.position = CGPoint(x: left + width / 2, y: y)
         }
     }
@@ -300,12 +310,43 @@ final class GenieAnimator {
         a + (b - a) * t
     }
 
-    /// Cubic ease-in-out, the same shape as `CAMediaTimingFunction.easeInEaseOut`.
-    private static func easeInOut(_ t: CGFloat) -> CGFloat {
-        let x = min(CGFloat(1), max(CGFloat(0), t))
-        if x < CGFloat(0.5) { return 4 * x * x * x }
-        let f = -2 * x + 2
-        return CGFloat(1) - (f * f * f) / 2
+    /// cubic-bezier(0.4, 0, 0.2, 1). One ease-in-out; hide uses it forward, so the start is a slight ease-in.
+    private static func ease(_ x: CGFloat) -> CGFloat {
+        if x <= 0 { return 0 }
+        if x >= 1 { return 1 }
+        let x1 = CGFloat(0.4)
+        let y1 = CGFloat(0)
+        let x2 = CGFloat(0.2)
+        let y2 = CGFloat(1)
+        var t = x
+        for _ in 0..<8 {
+            let delta = bezier(t, c1: x1, c2: x2) - x
+            if delta.magnitude < CGFloat(0.0001) { break }
+            let slope = bezierSlope(t, c1: x1, c2: x2)
+            if slope.magnitude < CGFloat(0.000001) { break }
+            t = min(CGFloat(1), max(CGFloat(0), t - delta / slope))
+        }
+        if (bezier(t, c1: x1, c2: x2) - x).magnitude > CGFloat(0.001) {
+            var lo = CGFloat(0)
+            var hi = CGFloat(1)
+            for _ in 0..<16 {
+                let mid = (lo + hi) / 2
+                if bezier(mid, c1: x1, c2: x2) < x { lo = mid } else { hi = mid }
+            }
+            t = (lo + hi) / 2
+        }
+        return bezier(t, c1: y1, c2: y2)
+    }
+
+    /// Cubic bezier component from (0,0) through controls `c1`, `c2` to (1,1).
+    private static func bezier(_ t: CGFloat, c1: CGFloat, c2: CGFloat) -> CGFloat {
+        let u = CGFloat(1) - t
+        return (3 * u * u * t * c1) + (3 * u * t * t * c2) + (t * t * t)
+    }
+
+    private static func bezierSlope(_ t: CGFloat, c1: CGFloat, c2: CGFloat) -> CGFloat {
+        let u = CGFloat(1) - t
+        return (3 * u * u * c1) + (6 * u * t * (c2 - c1)) + (3 * t * t * (CGFloat(1) - c2))
     }
 
     private static func smoothstep(_ t: CGFloat) -> CGFloat {
@@ -329,12 +370,12 @@ final class GenieAnimator {
             layer.contents = image
             layer.contentsScale = scale
             layer.contentsGravity = .resize
-            // Unit coordinates, not points. Each column shows one vertical slice.
+            // Upright snapshot: y = 0 is the bottom of the window. Inverting y mirrors the text.
             layer.contentsRect = CGRect(x: CGFloat(index) * unit, y: CGFloat(0), width: unit, height: CGFloat(1))
             layer.anchorPoint = CGPoint(x: CGFloat(0.5), y: CGFloat(0.5))
-            layer.masksToBounds = true
             layer.magnificationFilter = .linear
             layer.minificationFilter = .linear
+            Self.plainEdges(layer)
             layers.append(layer)
         }
         return layers
@@ -345,10 +386,22 @@ final class GenieAnimator {
         layer.contents = image
         layer.contentsScale = scale
         layer.contentsGravity = .resize
+        layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         layer.anchorPoint = CGPoint(x: CGFloat(0.5), y: CGFloat(0.5))
         layer.bounds = CGRect(x: 0, y: 0, width: rect.width, height: rect.height)
         layer.position = CGPoint(x: rect.midX, y: rect.midY)
+        Self.plainEdges(layer)
         return layer
+    }
+
+    /// Hard edges, no shadow. Antialiased column edges are the dark vertical bands.
+    private static func plainEdges(_ layer: CALayer) {
+        layer.allowsEdgeAntialiasing = false
+        layer.edgeAntialiasingMask = []
+        layer.shadowOpacity = 0
+        layer.shadowRadius = 0
+        layer.borderWidth = 0
+        layer.masksToBounds = true
     }
 
     // MARK: - Snapshot and coordinates
@@ -365,9 +418,14 @@ final class GenieAnimator {
         guard bounds.width > 1, bounds.height > 1 else { return nil }
         guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
         view.cacheDisplay(in: bounds, to: rep)
-        guard let image = rep.cgImage, image.width > 0, image.height > 0 else { return nil }
+        guard let raw = rep.cgImage, raw.width > 0, raw.height > 0 else { return nil }
         let scale = max(window.screen?.backingScaleFactor ?? window.backingScaleFactor, CGFloat(1))
-        return Shot(image: forLayerContents(image), scale: scale)
+        // Flipped theme frame: cacheDisplay writes the top of the window into the
+        // first bitmap row, and that cgImage is already upright. Flipping it for
+        // CALayer's bottom-left origin is what mirrored the snapshot and every column.
+        // contentsRect keeps y = 0 as the bottom of this upright image.
+        let image = view.isFlipped ? raw : flipVertical(raw)
+        return Shot(image: image, scale: scale)
     }
 
     /// `contentView.superview` when AppKit hasn't wrapped it; otherwise the real theme frame.
@@ -378,8 +436,8 @@ final class GenieAnimator {
         return view
     }
 
-    /// CALayer treats the first scanline of a CGImage as the bottom. Flip once so the window is upright.
-    private static func forLayerContents(_ image: CGImage) -> CGImage {
+    /// Bottom-up bitmap → upright CGImage (top row is the top of the view).
+    private static func flipVertical(_ image: CGImage) -> CGImage {
         let width = image.width
         let height = image.height
         guard width > 0, height > 0 else { return image }
