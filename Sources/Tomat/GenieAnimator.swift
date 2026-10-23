@@ -135,8 +135,6 @@ final class GenieAnimator {
         hostLayer.backgroundColor = NSColor.clear.cgColor
         hostLayer.isOpaque = false
         hostLayer.masksToBounds = false
-        hostLayer.allowsEdgeAntialiasing = false
-        hostLayer.edgeAntialiasingMask = []
         hostLayer.shadowOpacity = 0
         hostLayer.borderWidth = 0
 
@@ -370,7 +368,7 @@ final class GenieAnimator {
             layer.contents = image
             layer.contentsScale = scale
             layer.contentsGravity = .resize
-            // Upright snapshot: y = 0 is the bottom of the window. Inverting y mirrors the text.
+            // Upright capture: y = 0 is the bottom of the window.
             layer.contentsRect = CGRect(x: CGFloat(index) * unit, y: CGFloat(0), width: unit, height: CGFloat(1))
             layer.anchorPoint = CGPoint(x: CGFloat(0.5), y: CGFloat(0.5))
             layer.magnificationFilter = .linear
@@ -394,66 +392,59 @@ final class GenieAnimator {
         return layer
     }
 
-    /// Hard edges, no shadow. Antialiased column edges are the dark vertical bands.
+    /// Soften the funnel's top and bottom. Left and right stay hard so the 1px overlap
+    /// doesn't pick up a dark antialiased seam.
     private static func plainEdges(_ layer: CALayer) {
-        layer.allowsEdgeAntialiasing = false
-        layer.edgeAntialiasingMask = []
+        layer.allowsEdgeAntialiasing = true
+        layer.edgeAntialiasingMask = [.layerTopEdge, .layerBottomEdge]
         layer.shadowOpacity = 0
         layer.shadowRadius = 0
         layer.borderWidth = 0
-        layer.masksToBounds = true
+        layer.masksToBounds = false
     }
 
     // MARK: - Snapshot and coordinates
 
-    /// Theme frame (content view's top ancestor): chrome included. The window-server shadow
-    /// is not part of any view, and `CGWindowListCreateImage` / `CGWindowListCreateImageFromArray`
-    /// are unavailable on this SDK ("use ScreenCaptureKit"), so this is the snapshot.
+    /// The hosting view's layer, not `cacheDisplay` on the theme frame. cacheDisplay redraws
+    /// CoreText into a context whose flippedness doesn't match, so glyphs come out upside
+    /// down while the layout stays put. The bitmap is not flipped again after this render.
     private static func capture(_ window: NSWindow) -> Shot? {
         window.displayIfNeeded()
-        guard let view = themeFrame(of: window) else { return nil }
+        guard let view = window.contentView else { return nil }
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
-        let bounds = view.bounds
-        guard bounds.width > 1, bounds.height > 1 else { return nil }
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
-        view.cacheDisplay(in: bounds, to: rep)
-        guard let raw = rep.cgImage, raw.width > 0, raw.height > 0 else { return nil }
+        if ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" {
+            appendLog("capture: contentView.isFlipped \(view.isFlipped)\n")
+        }
         let scale = max(window.screen?.backingScaleFactor ?? window.backingScaleFactor, CGFloat(1))
-        // Flipped theme frame: cacheDisplay writes the top of the window into the
-        // first bitmap row, and that cgImage is already upright. Flipping it for
-        // CALayer's bottom-left origin is what mirrored the snapshot and every column.
-        // contentsRect keeps y = 0 as the bottom of this upright image.
-        let image = view.isFlipped ? raw : flipVertical(raw)
+        guard let image = snapshotView(view, scale: scale) else { return nil }
         return Shot(image: image, scale: scale)
     }
 
-    /// `contentView.superview` when AppKit hasn't wrapped it; otherwise the real theme frame.
-    private static func themeFrame(of window: NSWindow) -> NSView? {
-        guard let content = window.contentView else { return nil }
-        var view = content
-        while let parent = view.superview { view = parent }
-        return view
-    }
-
-    /// Bottom-up bitmap → upright CGImage (top row is the top of the view).
-    private static func flipVertical(_ image: CGImage) -> CGImage {
-        let width = image.width
-        let height = image.height
-        guard width > 0, height > 0 else { return image }
+    /// `layer.render(in:)` with the context flipped once (translate by height, scale y by -1)
+    /// so the top of the view is the top row of the image.
+    static func snapshotView(_ view: NSView, scale: CGFloat) -> CGImage? {
+        let bounds = view.bounds
+        guard bounds.width > 1, bounds.height > 1 else { return nil }
+        if view.layer == nil { view.wantsLayer = true }
+        guard let layer = view.layer else { return nil }
+        let safeScale = max(scale, CGFloat(1))
+        let pixelsWide = Int(ceil(Double(bounds.width * safeScale)))
+        let pixelsHigh = Int(ceil(Double(bounds.height * safeScale)))
+        guard pixelsWide > 0, pixelsHigh > 0 else { return nil }
         guard let context = CGContext(
             data: nil,
-            width: width,
-            height: height,
+            width: pixelsWide,
+            height: pixelsHigh,
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return image }
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: CGFloat(-1))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
-        return context.makeImage() ?? image
+        ) else { return nil }
+        context.translateBy(x: 0, y: CGFloat(pixelsHigh))
+        context.scaleBy(x: safeScale, y: -safeScale)
+        layer.render(in: context)
+        return context.makeImage()
     }
 
     private static func screenBounds(window: NSWindow, tab: NSRect) -> NSRect {
@@ -480,6 +471,7 @@ final class GenieAnimator {
         guard ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" else { return }
         try? FileManager.default.removeItem(at: dumpDirectory)
         try? FileManager.default.createDirectory(at: dumpDirectory, withIntermediateDirectories: true)
+        logAscenderProbe()
     }
 
     private func beginDump(shot: Shot, windowFrame: NSRect, screenFrame: NSRect, tab: NSRect, panel: NSWindow, hiding: Bool) {
@@ -588,6 +580,80 @@ final class GenieAnimator {
         }
     }
 
+    /// Draws "T" the same way the window is snapshotted and logs whether the top row
+    /// holds the cap bar. An upside-down glyph puts that ink on the bottom row instead.
+    private static func logAscenderProbe() {
+        let font = NSFont.systemFont(ofSize: 72)
+        let text = NSAttributedString(string: "T", attributes: [
+            .font: font,
+            .foregroundColor: NSColor.black,
+        ])
+        // Cap line on the top edge, baseline on the bottom, so an upright T puts its bar in the top rows.
+        let height = ceil(font.capHeight)
+        let width = ceil(text.size().width) + 2
+        guard height > 1, width > 1 else {
+            appendLog("text probe: capture failed\n")
+            return
+        }
+        let view = GlyphProbeView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        view.text = text
+        view.baseline = 0
+        view.wantsLayer = true
+        let window = NSWindow(
+            contentRect: view.bounds,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFrontRegardless()
+        view.layoutSubtreeIfNeeded()
+        view.display()
+        let scale = max(NSScreen.main?.backingScaleFactor ?? CGFloat(2), CGFloat(1))
+        guard let image = snapshotView(view, scale: scale) else {
+            appendLog("text probe: capture failed\n")
+            window.orderOut(nil)
+            return
+        }
+        window.orderOut(nil)
+        if let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) {
+            try? data.write(to: dumpDirectory.appendingPathComponent("text-probe.png"))
+        }
+        let top = inkCount(image, fromTop: true)
+        let bottom = inkCount(image, fromTop: false)
+        let upright = top > bottom * 2 && top >= 8
+        appendLog("text probe: ascender ink on top row: \(upright ? "yes" : "no") (top \(top) px, bottom \(bottom) px)\n")
+    }
+
+    /// Dark pixels in the first or last few rows. Row 0 is the top of the PNG.
+    private static func inkCount(_ image: CGImage, fromTop: Bool) -> Int {
+        guard let data = image.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else { return 0 }
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return 0 }
+        let bytesPerRow = image.bytesPerRow
+        let channels = max(image.bitsPerPixel / 8, 4)
+        let band = min(3, height)
+        var count = 0
+        for offset in 0..<band {
+            let row = fromTop ? offset : (height - 1 - offset)
+            let base = row * bytesPerRow
+            let rowEnd = base + width * channels
+            guard rowEnd <= CFDataGetLength(data) else { continue }
+            for x in 0..<width {
+                let p = base + x * channels
+                let r = Int(ptr[p])
+                let g = Int(ptr[p + 1])
+                let b = Int(ptr[p + 2])
+                let a = channels > 3 ? Int(ptr[p + 3]) : 255
+                if a > 20 && (r + g + b) < 600 { count += 1 }
+            }
+        }
+        return count
+    }
+
     private static func rectString(_ rect: NSRect) -> String {
         String(
             format: "%.2f,%.2f %.2fx%.2f",
@@ -599,4 +665,16 @@ final class GenieAnimator {
 /// Overlay content. y increases upward, matching screen coordinates.
 private final class GenieSurface: NSView {
     override var isFlipped: Bool { false }
+}
+
+/// One "T". Baseline on the bottom edge, so the cap bar is the top row when the glyph is upright.
+private final class GlyphProbeView: NSView {
+    var text = NSAttributedString()
+    var baseline: CGFloat = 0
+    override var isFlipped: Bool { false }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
+        text.draw(at: NSPoint(x: CGFloat(1), y: baseline))
+    }
 }
