@@ -4,12 +4,19 @@ import UniformTypeIdentifiers
 
 // Written out by hand: the @Entry shortcut is a macro, and macro plugins only ship with Xcode.
 private struct ThemePreviewKey: EnvironmentKey { static let defaultValue = false }
+private struct OvertimeDiscardHoverKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
     /// Theme picker thumbnails: show a still "12:30" and the theme's name instead of the live timer.
     var isThemePreview: Bool {
         get { self[ThemePreviewKey.self] }
         set { self[ThemePreviewKey.self] = newValue }
+    }
+
+    /// Self-test paints the Discard pill in its hover colors without a pointer.
+    var overtimeDiscardHover: Bool {
+        get { self[OvertimeDiscardHoverKey.self] }
+        set { self[OvertimeDiscardHoverKey.self] = newValue }
     }
 }
 
@@ -475,8 +482,8 @@ private struct ScreenContent: View {
     private static let overtimeBottomInset: CGFloat = 10
     /// Radio: just enough air that the pill shadow stays off the grille.
     private static let radioOvertimeBottomInset: CGFloat = 4
-    private static let pillHeight: CGFloat = 26
-    private static let radioPillHeight: CGFloat = 22
+    private static let pillHeight: CGFloat = 22
+    private static let radioPillHeight: CGFloat = 20
 
     private func content(scale k: CGFloat, height: CGFloat) -> some View {
         let clockSize = self.clockSize * k
@@ -537,7 +544,7 @@ private struct ScreenContent: View {
         let running = clockSize * k
         if radioKeys { return running }
         let header: CGFloat = showHeader ? 20 : 0
-        let chrome = header + 20 + 26 + Self.overtimeSpacing * 2 + Self.overtimeBottomInset
+        let chrome = header + 20 + Self.pillHeight + Self.overtimeSpacing * 2 + Self.overtimeBottomInset
         let budget = screenHeight - chrome
         let drawn = running * overtimeDigitFactor
         guard budget > 8, drawn > budget, drawn > 0 else { return running }
@@ -566,7 +573,7 @@ private struct ScreenContent: View {
             overtimeClock(size: clockSize)
 
             HStack(spacing: Self.overtimeButtonSpacing) {
-                Pill(title: "Discard", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
+                Pill(title: "Discard", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight, previewsHover: true) {
                     timer.finish(includeOvertime: false)
                 }
                 Pill(title: "Include", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
@@ -881,49 +888,110 @@ private struct TickMarks: View {
 }
 
 /// Discard / include. A macOS capsule: light on the light devices, dark on the dark ones.
+/// Hover lives here because `ButtonStyle` cannot see the pointer.
 private struct Pill: View {
     let title: String
     let theme: Theme
-    var height: CGFloat = 26
+    var height: CGFloat = 22
+    /// Discard only: the self-test can force the hover colors.
+    var previewsHover = false
     let action: () -> Void
+    @State private var isHovered = false
+    @State private var cursorPushed = false
+    @Environment(\.overtimeDiscardHover) private var discardHoverPreview
+
+    private var hovered: Bool { isHovered || (previewsHover && discardHoverPreview) }
 
     var body: some View {
         Button(action: action) {
             Text(title)
         }
-        .buttonStyle(OvertimePillStyle(dark: theme.isDark, height: height))
+        .buttonStyle(OvertimePillStyle(dark: theme.isDark, height: height, hovered: hovered))
+        .onHover { applyHover($0) }
+        .onDisappear { applyHover(false) }
+    }
+
+    /// Push the hand cursor once per hover, and pop it on leave or when the pill goes away.
+    private func applyHover(_ hovering: Bool) {
+        isHovered = hovering
+        if hovering {
+            guard !cursorPushed else { return }
+            NSCursor.pointingHand.push()
+            cursorPushed = true
+        } else if cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
     }
 }
 
 private struct OvertimePillStyle: ButtonStyle {
     let dark: Bool
-    var height: CGFloat = 26
+    var height: CGFloat = 22
+    var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
+        let showHover = hovered && !pressed
         let fillTop: Color
         let fillBottom: Color
         let border: Color
         let label: Color
         if dark {
-            fillTop = Color.white.opacity(pressed ? 0.10 : 0.14)
-            fillBottom = Color.white.opacity(pressed ? 0.07 : 0.10)
-            border = Color.white.opacity(0.15)
-            label = Color.white.opacity(0.9)
+            if pressed {
+                fillTop = Color.white.opacity(0.10)
+                fillBottom = Color.white.opacity(0.07)
+                border = Color.white.opacity(0.15)
+                label = Color.white.opacity(0.9)
+            } else if showHover {
+                fillTop = Color.white.opacity(0.20)
+                fillBottom = Color.white.opacity(0.16)
+                border = Color.white.opacity(0.25)
+                label = Color.white
+            } else {
+                fillTop = Color.white.opacity(0.14)
+                fillBottom = Color.white.opacity(0.10)
+                border = Color.white.opacity(0.15)
+                label = Color.white.opacity(0.9)
+            }
+        } else if pressed {
+            fillTop = Color(white: 0.94)
+            fillBottom = Color(white: 0.90)
+            border = Color.black.opacity(0.12)
+            label = Color.black.opacity(0.85)
+        } else if showHover {
+            fillTop = Color.white
+            fillBottom = Color.white
+            border = Color.black.opacity(0.18)
+            label = Color.black.opacity(0.85)
         } else {
-            fillTop = Color(white: pressed ? 0.94 : 0.99)
-            fillBottom = Color(white: pressed ? 0.90 : 0.95)
+            fillTop = Color(white: 0.99)
+            fillBottom = Color(white: 0.95)
             border = Color.black.opacity(0.12)
             label = Color.black.opacity(0.85)
         }
-        let shadowOpacity = pressed ? 0.06 : 0.12
-        let shadowRadius: CGFloat = pressed ? 1.0 : 2.5
-        let shadowY: CGFloat = pressed ? 0.5 : 1.0
+        let shadowOpacity: Double
+        let shadowRadius: CGFloat
+        let shadowY: CGFloat
+        if pressed {
+            shadowOpacity = 0.06
+            shadowRadius = 1.0
+            shadowY = 0.5
+        } else if showHover && !dark {
+            shadowOpacity = 0.16
+            shadowRadius = 4.0
+            shadowY = 1.5
+        } else {
+            shadowOpacity = 0.12
+            shadowRadius = 2.5
+            shadowY = 1.0
+        }
+        let lift: CGFloat = (showHover && !dark && !reduceMotion) ? -0.5 : 0.0
         return configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: 11, weight: .medium))
             .foregroundStyle(label)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .frame(height: height)
             .background {
                 Capsule()
@@ -931,9 +999,11 @@ private struct OvertimePillStyle: ButtonStyle {
                     .overlay(Capsule().strokeBorder(border, lineWidth: 1))
                     .shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
             }
-            .scaleEffect((pressed && !reduceMotion) ? 0.97 : 1)
+            .offset(y: lift)
+            .scaleEffect((pressed && !reduceMotion) ? 0.97 : 1.0)
             .contentShape(Capsule())
-            .animation(.easeOut(duration: 0.15), value: pressed)
+            .animation(.easeOut(duration: 0.15), value: hovered)
+            .animation(.easeOut(duration: 0.12), value: pressed)
     }
 }
 
@@ -1545,31 +1615,41 @@ enum MainSelfTest {
         )
         window.isOpaque = false
         window.backgroundColor = .clear
+        window.acceptsMouseMovedEvents = true
         window.orderFrontRegardless()
         for theme in Theme.all {
             for state in states {
                 timer.pose(duration: state.1, elapsed: state.2, running: state.3, label: "Notes")
-                let host = NSHostingView(rootView: DeviceView(theme: theme).environment(timer).frame(width: width))
-                host.sizingOptions = [.intrinsicContentSize]
-                host.safeAreaRegions = []
-                host.wantsLayer = true
-                host.layer?.backgroundColor = NSColor.clear.cgColor
-                window.contentView = host
-                host.frame = NSRect(x: 0, y: 0, width: width, height: 800)
-                host.layoutSubtreeIfNeeded()
-                let fitted = host.fittingSize.height
-                let height: CGFloat = fitted > 1 ? fitted : 400
-                host.sizingOptions = []
-                host.frame = NSRect(x: 0, y: 0, width: width, height: height)
-                window.setContentSize(NSSize(width: width, height: height))
-                host.frame = NSRect(x: 0, y: 0, width: width, height: height)
-                let scale = max(window.backingScaleFactor, 2)
-                let url = root.appendingPathComponent("\(theme.id)-\(state.0).png")
-                guard let image = snapshot(host, scale: scale) else { continue }
-                write(image, to: url)
+                writeFrame(theme: theme, timer: timer, window: window, root: root, name: state.0, hover: false)
             }
+            writeFrame(theme: theme, timer: timer, window: window, root: root, name: "overtime-hover", hover: true)
         }
         window.orderOut(nil)
+    }
+
+    /// One device image. `hover` forces the Discard pill into its hover colors.
+    private static func writeFrame(theme: Theme, timer: PomodoroTimer, window: NSWindow, root: URL, name: String, hover: Bool) {
+        let host = NSHostingView(rootView: DeviceView(theme: theme)
+            .environment(timer)
+            .environment(\.overtimeDiscardHover, hover)
+            .frame(width: width))
+        host.sizingOptions = [.intrinsicContentSize]
+        host.safeAreaRegions = []
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        window.contentView = host
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 800)
+        host.layoutSubtreeIfNeeded()
+        let fitted = host.fittingSize.height
+        let height: CGFloat = fitted > 1 ? fitted : 400
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        window.setContentSize(NSSize(width: width, height: height))
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let scale = max(window.backingScaleFactor, 2)
+        let url = root.appendingPathComponent("\(theme.id)-\(name).png")
+        guard let image = snapshot(host, scale: scale) else { return }
+        write(image, to: url)
     }
 
     /// AppKit caches the view into a bitmap that is already upright. A layer render plus a

@@ -693,6 +693,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false // red button just hides it
+        // Hover on the overtime pills has to arrive while the window is floating and not key.
+        window.acceptsMouseMovedEvents = true
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.setContentSize(NSSize(width: ContentView.listWidth, height: ContentView.listDefaultHeight))
 
