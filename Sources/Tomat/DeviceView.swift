@@ -566,10 +566,10 @@ private struct ScreenContent: View {
             overtimeClock(size: clockSize)
 
             HStack(spacing: Self.overtimeButtonSpacing) {
-                Pill(title: "discard", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
+                Pill(title: "Discard", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
                     timer.finish(includeOvertime: false)
                 }
-                Pill(title: "include", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
+                Pill(title: "Include", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
                     timer.finish(includeOvertime: true)
                 }
             }
