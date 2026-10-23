@@ -27,7 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var geniePhase: GeniePhase = .idle
     private var genieToken = 0
     private let genieAnimator = GenieAnimator()
-    /// `TOMAT_GENIE_SELFTEST=1` plays hide, then open, then quits. Nil in normal launches.
+    /// `TOMAT_GENIE_SELFTEST=1` records frames. `TOMAT_GENIE_TIMING=1` records frame gaps only.
+    /// Either one plays hide, then open, then quits. Nil in normal launches.
     private enum GenieSelfTest { case hideThenOpen, quitAfterOpen }
     private var genieSelfTest: GenieSelfTest?
 
@@ -265,10 +266,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// `TOMAT_GENIE_SELFTEST=1`: after the window is up, genie it into the side tab and back out, then quit.
-    /// Compiled in every build. Does nothing unless that variable is set.
+    /// `TOMAT_GENIE_SELFTEST=1` or `TOMAT_GENIE_TIMING=1`: after the window is up, genie it into
+    /// the side tab and back out, then quit. Compiled in every build. Does nothing otherwise.
     private func scheduleGenieSelfTestIfRequested() {
-        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" else { return }
+        guard GenieAnimator.diagnosticsEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             MainActor.assumeIsolated { AppDelegate.shared?.runGenieSelfTest() }
         }

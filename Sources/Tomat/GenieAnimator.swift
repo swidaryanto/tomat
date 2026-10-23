@@ -15,49 +15,75 @@ final class GenieAnimator {
     /// Vertical columns. Travel is horizontal, toward the tab on the right edge.
     /// Fine enough that minification stays soft; the mask, not the column count, draws the edge.
     static let columnCount = 120
-    static let duration: CFTimeInterval = 0.45
+    /// Hide accelerates into the tab, so it runs slightly longer than the open.
+    static let hideDuration: CFTimeInterval = 0.5
+    static let showDuration: CFTimeInterval = 0.45
     static let crossfade: CFTimeInterval = 0.2
     /// How far each column sticks out past the curve, so the mask cuts the edge and the column's flat end never shows.
     private static let maskBleed: CGFloat = 8
-    /// Pose at which the funnel starts dissolving into the real side tab.
-    private static let tipFadeStart: CGFloat = 0.92
+    /// Pose at which the funnel starts dissolving into the real side tab. Last 6% only.
+    private static let tipFadeStart: CGFloat = 0.94
+    /// Room around the window and the tab for the shadow blur. The layers stay this size, not screen size.
+    private static let shadowPad: CGFloat = 28
 
     private var overlay: NSWindow?
     private var link: CADisplayLink?
     private var columns: [CALayer] = []
     private var fadeLayer: CALayer?
-    /// Holds the columns. Masked by `outline`; the host's shadow is separate so the mask does not clip it.
+    /// Holds the columns. Masked by `outline`. Only as big as the genie, not the screen.
     private var sheet: CALayer?
     private var outline: CAShapeLayer?
-    private var shadowHost: CALayer?
+    /// Shadow drawn from the outline path, behind the columns. Not a pixel shadow of the masked sheet.
+    private var shadowShape: CAShapeLayer?
     private var windowRect = CGRect.zero
     private var tabRect = CGRect.zero
+    /// Column and path coordinates are local to the sheet. This is the sheet's origin in the overlay.
+    private var stageOrigin = CGPoint.zero
+    /// Self-test captures this rect, not the full overlay.
+    private var captureRect = CGRect.zero
+    /// Reused across ticks so the outline sample does not allocate.
+    private var sampleBuffer: [Edge] = []
     /// Window corner radius used on whichever end of the funnel is still the window's shape.
     private var cornerRadius: CGFloat = 16
     private var hiding = true
     private var crossfading = false
-    private var runDuration: CFTimeInterval = GenieAnimator.duration
+    private var runDuration: CFTimeInterval = GenieAnimator.hideDuration
     /// Latched from `CADisplayLink.targetTimestamp` on the first tick.
     private var startedAt: CFTimeInterval?
     /// Previous tick's target timestamp, so the log can show the gap between frames.
     private var previousStamp: CFTimeInterval?
     private var running = false
     private var onFinish: (() -> Void)?
-    /// Set at launch. Frame dumps stay off unless `TOMAT_GENIE_SELFTEST=1`.
-    private let dumpFrames = ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1"
+    /// Frame dumps. Off when timing mode is on, so the bitmap copy cannot skew the clock.
+    private let dumpFrames: Bool = {
+        let env = ProcessInfo.processInfo.environment
+        return env["TOMAT_GENIE_TIMING"] != "1" && env["TOMAT_GENIE_SELFTEST"] == "1"
+    }()
+    /// `TOMAT_GENIE_TIMING=1` runs the same hide/open and logs frame gaps only.
+    private let timingOnly = ProcessInfo.processInfo.environment["TOMAT_GENIE_TIMING"] == "1"
     private var dumpTick = 0
     private var dumpLabel = "hide"
+    /// Frame gaps for the timing summary. Reserved before the display link starts.
+    private var tickDts: [CFTimeInterval] = []
     /// One pixel, in points, so neighboring columns overlap instead of leaving a dark gap.
     private var seam: CGFloat = 0
     /// PNG encoding stays off the display-link callback.
     private static let encodeQueue = DispatchQueue(label: "tomat.genie.png", qos: .utility)
+
+    /// Either diagnostic launch: hide, then open, then quit.
+    static var diagnosticsEnabled: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["TOMAT_GENIE_SELFTEST"] == "1" || env["TOMAT_GENIE_TIMING"] == "1"
+    }
+
+    private var logs: Bool { timingOnly || dumpFrames }
 
     /// Snapshot, hide the real window, and funnel the snapshot into `tab`.
     /// The completion runs with the window still ordered out. Frame and alpha are not touched.
     func hide(window: NSWindow, into tab: NSRect, reduceMotion: Bool, completion: @escaping () -> Void) {
         guard !running else { return }
         guard let shot = Self.capture(window) else {
-            if dumpFrames { Self.appendLog("hide capture failed\n") }
+            if logs { Self.appendLog("hide capture failed\n") }
             window.alphaValue = CGFloat(0)
             window.orderOut(nil)
             completion()
@@ -74,7 +100,7 @@ final class GenieAnimator {
         window.displayIfNeeded()
         window.contentView?.layoutSubtreeIfNeeded()
         guard let shot = Self.capture(window) else {
-            if dumpFrames { Self.appendLog("open capture failed\n") }
+            if logs { Self.appendLog("open capture failed\n") }
             completion()
             return
         }
@@ -106,7 +132,7 @@ final class GenieAnimator {
     ) {
         let screen = Self.screenBounds(window: window, tab: tab)
         guard screen.width > 1, screen.height > 1, window.frame.width > 1, window.frame.height > 1 else {
-            if dumpFrames { Self.appendLog(hiding ? "hide skipped: empty frame\n" : "open skipped: empty frame\n") }
+            if logs { Self.appendLog(hiding ? "hide skipped: empty frame\n" : "open skipped: empty frame\n") }
             if hiding {
                 window.alphaValue = CGFloat(0)
                 window.orderOut(nil)
@@ -140,7 +166,7 @@ final class GenieAnimator {
         host.layerContentsRedrawPolicy = .never
         panel.contentView = host
         guard let hostLayer = host.layer else {
-            if dumpFrames { Self.appendLog(hiding ? "hide skipped: no layer\n" : "open skipped: no layer\n") }
+            if logs { Self.appendLog(hiding ? "hide skipped: no layer\n" : "open skipped: no layer\n") }
             if hiding {
                 window.alphaValue = CGFloat(0)
                 window.orderOut(nil)
@@ -154,6 +180,7 @@ final class GenieAnimator {
         hostLayer.masksToBounds = false
         hostLayer.shadowOpacity = 0
         hostLayer.borderWidth = 0
+        hostLayer.shouldRasterize = false
         Self.suppressActions(hostLayer)
 
         let localWindow = Self.viewRect(window.frame, overlayFrame: panel.frame, flipped: host.isFlipped, viewHeight: host.bounds.height)
@@ -166,7 +193,8 @@ final class GenieAnimator {
         self.cornerRadius = Self.cornerRadius(of: window)
         self.onFinish = completion
         self.running = true
-        runDuration = Self.seconds(reduceMotion ? Self.crossfade : Self.duration)
+        let travel = hiding ? Self.hideDuration : Self.showDuration
+        runDuration = Self.seconds(reduceMotion ? Self.crossfade : travel)
         seam = CGFloat(1) / max(shot.scale, CGFloat(1))
 
         CATransaction.begin()
@@ -178,34 +206,47 @@ final class GenieAnimator {
             columns = []
             sheet = nil
             outline = nil
-            shadowHost = nil
+            shadowShape = nil
+            captureRect = localWindow
             layer.opacity = hiding ? 1 : 0
         } else {
             fadeLayer = nil
+            let stage = stageRect(in: hostLayer.bounds)
+            stageOrigin = stage.origin
+            captureRect = stage
+            let maxSamples = Int(ceil(Double(stage.width / 2))) + 4
+            if sampleBuffer.capacity < maxSamples {
+                sampleBuffer.reserveCapacity(maxSamples)
+            }
             let sheet = CALayer()
-            sheet.frame = hostLayer.bounds
+            sheet.frame = stage
             sheet.isOpaque = false
             sheet.masksToBounds = false
-            sheet.contentsScale = shot.scale
-            sheet.rasterizationScale = shot.scale
-            // Fade the funnel as one image, so column seams don't show through the crossfade.
-            sheet.allowsGroupOpacity = true
+            sheet.shouldRasterize = false
+            sheet.allowsGroupOpacity = false
             Self.suppressActions(sheet)
             let mask = CAShapeLayer()
             mask.frame = sheet.bounds
             mask.fillColor = NSColor.black.cgColor
             mask.contentsScale = shot.scale
-            mask.rasterizationScale = shot.scale
+            mask.shouldRasterize = false
             Self.suppressActions(mask)
             sheet.mask = mask
+            let shadow = CAShapeLayer()
+            shadow.frame = stage
+            shadow.fillColor = NSColor.clear.cgColor
+            shadow.shadowColor = NSColor.black.cgColor
+            shadow.shadowRadius = 12
+            shadow.shadowOffset = CGSize(width: 0, height: -3)
+            shadow.shadowOpacity = 0
+            shadow.masksToBounds = false
+            shadow.shouldRasterize = false
+            Self.suppressActions(shadow)
+            hostLayer.addSublayer(shadow)
             hostLayer.addSublayer(sheet)
-            hostLayer.shadowColor = NSColor.black.cgColor
-            hostLayer.shadowRadius = 12
-            hostLayer.shadowOffset = CGSize(width: 0, height: -3)
-            hostLayer.shadowOpacity = 0
             self.sheet = sheet
             self.outline = mask
-            self.shadowHost = hostLayer
+            self.shadowShape = shadow
             columns = Self.makeColumns(shot.image, scale: shot.scale, count: Self.columnCount)
             for column in columns { sheet.addSublayer(column) }
             applyPose(hiding ? CGFloat(0) : CGFloat(1))
@@ -219,12 +260,22 @@ final class GenieAnimator {
         panel.orderFrontRegardless()
         hostLayer.isGeometryFlipped = false
         CATransaction.commit()
+        // Layers, mask, and the snapshot image exist before the clock starts. One layout pass
+        // uploads them so the first ticks are not also the first render.
+        host.layoutSubtreeIfNeeded()
+        hostLayer.layoutIfNeeded()
+        CATransaction.flush()
 
         overlay = panel
         startedAt = nil
         previousStamp = nil
+        dumpLabel = hiding ? "hide" : "open"
         if dumpFrames {
             beginDump(shot: shot, windowFrame: dumpedWindow, screenFrame: dumpedScreen, tab: tab, panel: panel, hiding: hiding)
+        }
+        if timingOnly {
+            tickDts.removeAll(keepingCapacity: true)
+            if tickDts.capacity < 512 { tickDts.reserveCapacity(512) }
         }
         // One link only. A second link, or the same link in both .default and .common, fires twice per frame.
         stopLink()
@@ -253,21 +304,25 @@ final class GenieAnimator {
         previousStamp = now
         let elapsed = max(0, now - startedAt)
         let raw = runDuration > 0 ? min(CGFloat(1), CGFloat(elapsed / runDuration)) : CGFloat(1)
-        // One curve only. The pose blend does not ease time a second time.
-        let eased = Self.ease(raw)
         let pose: CGFloat
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if crossfading {
+            let eased = Self.ease(raw)
             pose = hiding ? (CGFloat(1) - eased) : eased
             fadeLayer?.opacity = Float(pose)
         } else {
-            // Hide eases in slightly (slow start). Open is that same curve run backwards.
-            pose = hiding ? eased : Self.ease(CGFloat(1) - raw)
+            // Linear clock. Bend and slide carry their own curves, and open is that motion backwards.
+            pose = hiding ? raw : (CGFloat(1) - raw)
             applyPose(pose)
         }
         CATransaction.commit()
-        if dumpFrames { recordDump(dt: dt, raw: raw, eased: eased, pose: pose) }
+        if timingOnly {
+            tickDts.append(dt)
+        } else if dumpFrames {
+            let travel = crossfading ? pose : Self.slideAmount(u: 1, t: pose)
+            recordDump(dt: dt, raw: raw, eased: travel, pose: pose)
+        }
         if raw >= 1 { finish() }
     }
 
@@ -290,6 +345,7 @@ final class GenieAnimator {
             removeOverlay()
         }
         CATransaction.commit()
+        if timingOnly { reportTiming() }
         // The self-test quits as soon as the open finishes. Wait until the PNGs land, but only
         // after the display link is gone so this wait cannot bunch up the animation.
         if dumpFrames {
@@ -310,7 +366,7 @@ final class GenieAnimator {
         fadeLayer = nil
         sheet = nil
         outline = nil
-        shadowHost = nil
+        shadowShape = nil
     }
 
     // MARK: - Pose
@@ -341,21 +397,22 @@ final class GenieAnimator {
                 let height = max(mid.top - mid.bottom, CGFloat(0.5))
                 let column = columns[index]
                 column.bounds = CGRect(x: 0, y: 0, width: drawn, height: height + Self.maskBleed * 2)
-                column.position = CGPoint(x: left.x + width / 2, y: (mid.top + mid.bottom) / 2)
+                column.position = CGPoint(
+                    x: left.x + width / 2 - stageOrigin.x,
+                    y: (mid.top + mid.bottom) / 2 - stageOrigin.y
+                )
                 // The extra height is stretched edge pixels, so the mask can cut the curve without scaling the picture.
                 let pad = Self.maskBleed / height
                 let unit = CGFloat(1) / n
                 column.contentsRect = CGRect(x: CGFloat(index) * unit, y: -pad, width: unit, height: CGFloat(1) + pad * 2)
-                let sourceWidth = windowRect.width / n
-                let compressing = height < windowRect.height - 0.5 || width < sourceWidth - 0.5
-                column.minificationFilter = compressing ? .trilinear : .linear
             }
         }
         let path = outlinePath(t: clamped)
         outline?.path = path
-        shadowHost?.shadowPath = path
-        // The shadow eases off across the whole tuck. The pixels dissolve only in the last 8%, into the tab.
-        shadowHost?.shadowOpacity = Float(CGFloat(0.25) * (CGFloat(1) - clamped))
+        shadowShape?.path = path
+        shadowShape?.shadowPath = path
+        // The shadow eases off across the whole tuck. The pixels dissolve only in the last 6%, into the tab.
+        shadowShape?.shadowOpacity = Float(CGFloat(0.25) * (CGFloat(1) - clamped))
         sheet?.opacity = Float(Self.tipFade(clamped))
     }
 
@@ -375,17 +432,20 @@ final class GenieAnimator {
         return Edge(x: x, top: y + height / 2, bottom: y - height / 2)
     }
 
-    /// Smooth outline. Sampled every ~2pt from the same curve as the columns, with the window's
-    /// corner radius on an end that still has the window's height. At t = 1 the path is the tab rect.
+    /// Smooth outline in the sheet's local coordinates. Sampled every ~2pt from the same curve
+    /// as the columns, with the window's corner radius on an end that is still window-shaped.
+    /// At t = 1 the path is the tab rect.
     private func outlinePath(t: CGFloat) -> CGPath {
         let left = edge(u: 0, t: t)
         let right = edge(u: 1, t: t)
         let span = max(right.x - left.x, CGFloat(1))
         let steps = max(Int(ceil(Double(span / 2))), 1)
-        var pts: [Edge] = []
-        pts.reserveCapacity(steps + 1)
+        sampleBuffer.removeAll(keepingCapacity: true)
+        if sampleBuffer.capacity < steps + 1 {
+            sampleBuffer.reserveCapacity(steps + 1)
+        }
         for i in 0...steps {
-            pts.append(edge(u: CGFloat(i) / CGFloat(steps), t: t))
+            sampleBuffer.append(edge(u: CGFloat(i) / CGFloat(steps), t: t))
         }
         var leftR = min(endRadius(height: left.top - left.bottom), (left.top - left.bottom) / 2, span / 2)
         var rightR = min(endRadius(height: right.top - right.bottom), (right.top - right.bottom) / 2, span / 2)
@@ -396,56 +456,67 @@ final class GenieAnimator {
         }
         let topStart = left.x + leftR
         let topEnd = right.x - rightR
+        let ox = stageOrigin.x
+        let oy = stageOrigin.y
         let path = CGMutablePath()
-        path.move(to: CGPoint(x: topStart, y: left.top))
-        for pt in pts where pt.x > topStart + 0.01 && pt.x < topEnd - 0.01 {
-            path.addLine(to: CGPoint(x: pt.x, y: pt.top))
+        path.move(to: CGPoint(x: topStart - ox, y: left.top - oy))
+        for pt in sampleBuffer where pt.x > topStart + 0.01 && pt.x < topEnd - 0.01 {
+            path.addLine(to: CGPoint(x: pt.x - ox, y: pt.top - oy))
         }
-        path.addLine(to: CGPoint(x: topEnd, y: right.top))
+        path.addLine(to: CGPoint(x: topEnd - ox, y: right.top - oy))
         if rightR > 0.5 {
             path.addArc(
-                center: CGPoint(x: right.x - rightR, y: right.top - rightR),
+                center: CGPoint(x: right.x - rightR - ox, y: right.top - rightR - oy),
                 radius: rightR,
                 startAngle: CGFloat.pi / 2,
                 endAngle: 0,
                 clockwise: true
             )
-            path.addLine(to: CGPoint(x: right.x, y: right.bottom + rightR))
+            path.addLine(to: CGPoint(x: right.x - ox, y: right.bottom + rightR - oy))
             path.addArc(
-                center: CGPoint(x: right.x - rightR, y: right.bottom + rightR),
+                center: CGPoint(x: right.x - rightR - ox, y: right.bottom + rightR - oy),
                 radius: rightR,
                 startAngle: 0,
                 endAngle: -CGFloat.pi / 2,
                 clockwise: true
             )
         } else {
-            path.addLine(to: CGPoint(x: right.x, y: right.bottom))
+            path.addLine(to: CGPoint(x: right.x - ox, y: right.bottom - oy))
         }
-        for pt in pts.reversed() where pt.x > topStart + 0.01 && pt.x < topEnd - 0.01 {
-            path.addLine(to: CGPoint(x: pt.x, y: pt.bottom))
+        for pt in sampleBuffer.reversed() where pt.x > topStart + 0.01 && pt.x < topEnd - 0.01 {
+            path.addLine(to: CGPoint(x: pt.x - ox, y: pt.bottom - oy))
         }
-        path.addLine(to: CGPoint(x: topStart, y: left.bottom))
+        path.addLine(to: CGPoint(x: topStart - ox, y: left.bottom - oy))
         if leftR > 0.5 {
             path.addArc(
-                center: CGPoint(x: left.x + leftR, y: left.bottom + leftR),
+                center: CGPoint(x: left.x + leftR - ox, y: left.bottom + leftR - oy),
                 radius: leftR,
                 startAngle: -CGFloat.pi / 2,
                 endAngle: -CGFloat.pi,
                 clockwise: true
             )
-            path.addLine(to: CGPoint(x: left.x, y: left.top - leftR))
+            path.addLine(to: CGPoint(x: left.x - ox, y: left.top - leftR - oy))
             path.addArc(
-                center: CGPoint(x: left.x + leftR, y: left.top - leftR),
+                center: CGPoint(x: left.x + leftR - ox, y: left.top - leftR - oy),
                 radius: leftR,
                 startAngle: CGFloat.pi,
                 endAngle: CGFloat.pi / 2,
                 clockwise: true
             )
         } else {
-            path.addLine(to: CGPoint(x: left.x, y: left.top))
+            path.addLine(to: CGPoint(x: left.x - ox, y: left.top - oy))
         }
         path.closeSubpath()
         return path
+    }
+
+    /// Union of the window and the tab, plus room for the shadow. Clipped to the overlay.
+    private func stageRect(in hostBounds: CGRect) -> CGRect {
+        var stage = windowRect.union(tabRect).insetBy(dx: -Self.shadowPad, dy: -Self.shadowPad)
+        let clipped = stage.intersection(hostBounds)
+        if clipped.width > 2, clipped.height > 2 { stage = clipped }
+        if stage.width < 2 || stage.height < 2 { return hostBounds }
+        return stage
     }
 
     /// Full window radius while this end is still window-tall. Zero once it has reached the tab, so the tip lands on the tab rect.
@@ -460,7 +531,7 @@ final class GenieAnimator {
         return cornerRadius * likeness
     }
 
-    /// 1 until the last 8% of the tuck, then down to 0 so the funnel dissolves into the tab.
+    /// 1 until the last 6% of the tuck, then down to 0 so the funnel dissolves into the tab.
     private static func tipFade(_ t: CGFloat) -> CGFloat {
         if t <= tipFadeStart { return 1 }
         if t >= 1 { return 0 }
@@ -477,33 +548,60 @@ final class GenieAnimator {
         return 16
     }
 
-    /// Two-phase blend. `u` is 0 at the far (left) edge and 1 next to the tab.
+    /// Bend, then slide, with the two overlapping. `u` is 0 at the far (left) edge and 1 next to the tab.
+    /// Columns nearer the tab start and finish the slide sooner, so the far edge travels the path last.
     private static func mix(u: CGFloat, t: CGFloat, from a: CGFloat, mid: CGFloat, to b: CGFloat) -> CGFloat {
         if t <= 0 { return a }
         if t >= 1 { return b }
-        let lag = CGFloat(1) - min(CGFloat(1), max(CGFloat(0), u))
-        if t <= CGFloat(0.5) {
-            let p = t / CGFloat(0.5)
-            let influence = smoothstep((p - lag * CGFloat(0.7)) / CGFloat(0.3))
-            return lerp(a, mid, influence)
-        }
-        let p = (t - CGFloat(0.5)) / CGFloat(0.5)
-        let slide = smoothstep((p - lag * CGFloat(0.5)) / CGFloat(0.5))
-        return lerp(mid, b, slide)
+        let bent = lerp(a, mid, bendAmount(u: u, t: t))
+        return lerp(bent, b, slideAmount(u: u, t: t))
+    }
+
+    /// Ease-out over roughly t = 0...0.45. The far edge lags a little so the bend pours toward the tab.
+    private static func bendAmount(u: CGFloat, t: CGFloat) -> CGFloat {
+        let distance = CGFloat(1) - min(CGFloat(1), max(CGFloat(0), u))
+        let start = distance * CGFloat(0.10)
+        return easeOutBend(segment(t, from: start, to: CGFloat(0.45)))
+    }
+
+    /// Ease-in over a window inside t = 0.3...1. Near the tab the window is earlier and shorter.
+    private static func slideAmount(u: CGFloat, t: CGFloat) -> CGFloat {
+        let distance = CGFloat(1) - min(CGFloat(1), max(CGFloat(0), u))
+        let start = CGFloat(0.30) + distance * CGFloat(0.12)
+        let end = CGFloat(0.82) + distance * CGFloat(0.18)
+        return easeInTravel(segment(t, from: start, to: end))
+    }
+
+    private static func segment(_ t: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
+        let span = end - start
+        if span <= CGFloat(0.0001) { return t >= end ? 1 : 0 }
+        if t <= start { return 0 }
+        if t >= end { return 1 }
+        return (t - start) / span
     }
 
     private static func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
         a + (b - a) * t
     }
 
-    /// cubic-bezier(0.4, 0, 0.2, 1). One ease-in-out; hide uses it forward, so the start is a slight ease-in.
+    /// Reduce-motion crossfade. cubic-bezier(0.4, 0, 0.2, 1).
     private static func ease(_ x: CGFloat) -> CGFloat {
+        unitBezier(x, x1: 0.4, y1: 0, x2: 0.2, y2: 1)
+    }
+
+    /// Bend: fast at first, then it settles. cubic-bezier(0.16, 1, 0.3, 1).
+    private static func easeOutBend(_ x: CGFloat) -> CGFloat {
+        unitBezier(x, x1: 0.16, y1: 1, x2: 0.3, y2: 1)
+    }
+
+    /// Slide into the tab: slow, then it accelerates. cubic-bezier(0.55, 0, 0.85, 0.35).
+    private static func easeInTravel(_ x: CGFloat) -> CGFloat {
+        unitBezier(x, x1: 0.55, y1: 0, x2: 0.85, y2: 0.35)
+    }
+
+    private static func unitBezier(_ x: CGFloat, x1: CGFloat, y1: CGFloat, x2: CGFloat, y2: CGFloat) -> CGFloat {
         if x <= 0 { return 0 }
         if x >= 1 { return 1 }
-        let x1 = CGFloat(0.4)
-        let y1 = CGFloat(0)
-        let x2 = CGFloat(0.2)
-        let y2 = CGFloat(1)
         var t = x
         for _ in 0..<8 {
             let delta = bezier(t, c1: x1, c2: x2) - x
@@ -562,7 +660,7 @@ final class GenieAnimator {
             layer.magnificationFilter = .linear
             layer.minificationFilter = .linear
             layer.isOpaque = false
-            layer.rasterizationScale = scale
+            layer.shouldRasterize = false
             Self.plainEdges(layer)
             Self.suppressActions(layer)
             layers.append(layer)
@@ -582,7 +680,7 @@ final class GenieAnimator {
         layer.magnificationFilter = .linear
         layer.minificationFilter = .linear
         layer.isOpaque = false
-        layer.rasterizationScale = scale
+        layer.shouldRasterize = false
         Self.plainEdges(layer)
         Self.suppressActions(layer)
         return layer
@@ -608,6 +706,7 @@ final class GenieAnimator {
     private static func plainEdges(_ layer: CALayer) {
         layer.allowsEdgeAntialiasing = true
         layer.edgeAntialiasingMask = [.layerTopEdge, .layerBottomEdge]
+        layer.shouldRasterize = false
         layer.shadowOpacity = 0
         layer.shadowRadius = 0
         layer.borderWidth = 0
@@ -677,9 +776,9 @@ final class GenieAnimator {
 
     private static let dumpDirectory = URL(fileURLWithPath: "/tmp/tomat-genie", isDirectory: true)
 
-    /// Clears a previous run's PNGs. No-op unless the self-test env var is set.
+    /// Clears a previous run's output. No-op unless a diagnostic env var is set.
     static func prepareSelfTestOutput() {
-        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" else { return }
+        guard diagnosticsEnabled else { return }
         try? FileManager.default.removeItem(at: dumpDirectory)
         try? FileManager.default.createDirectory(at: dumpDirectory, withIntermediateDirectories: true)
     }
@@ -697,6 +796,7 @@ final class GenieAnimator {
             overlay: \(Self.rectString(panel.frame))
             screen: \(Self.rectString(screenFrame))
             backingScale: \(String(format: "%.2f", Double(scale)))
+            capture: \(Self.rectString(captureRect))
 
             """
         )
@@ -720,10 +820,10 @@ final class GenieAnimator {
             Self.appendLog("tick \(dumpTick) render skipped: no layer\n")
             return
         }
-        let bounds = host.bounds
+        let rect = captureRect.width > 2 ? captureRect : host.bounds
         let scale = max(overlay?.backingScaleFactor ?? CGFloat(1), CGFloat(1))
-        let pixelsWide = Int(ceil(Double(bounds.width * scale)))
-        let pixelsHigh = Int(ceil(Double(bounds.height * scale)))
+        let pixelsWide = Int(ceil(Double(rect.width * scale)))
+        let pixelsHigh = Int(ceil(Double(rect.height * scale)))
         guard pixelsWide > 0, pixelsHigh > 0 else { return }
         guard let context = CGContext(
             data: nil,
@@ -737,10 +837,11 @@ final class GenieAnimator {
             Self.appendLog("tick \(dumpTick) render skipped: no context\n")
             return
         }
-        // Point space, origin bottom-left, same as the unflipped overlay. Clear pixels keep the gray.
+        // Point space, origin bottom-left, same as the unflipped overlay. Only the genie rect is copied.
         context.scaleBy(x: scale, y: scale)
         context.setFillColor(NSColor(white: 0.5, alpha: 1).cgColor)
-        context.fill(bounds)
+        context.fill(CGRect(origin: .zero, size: rect.size))
+        context.translateBy(x: -rect.minX, y: -rect.minY)
         layer.render(in: context)
         guard let image = context.makeImage() else {
             Self.appendLog("tick \(dumpTick) render skipped: no image\n")
@@ -761,9 +862,32 @@ final class GenieAnimator {
         }
     }
 
-    /// One line in `/tmp/tomat-genie/log.txt`. Used by the self-test only.
+    /// Writes the timing-mode summary. Called after the display link has stopped.
+    private func reportTiming() {
+        let count = tickDts.count
+        let maxDt = tickDts.max() ?? 0
+        let over = tickDts.reduce(into: 0) { $0 += $1 > 0.020 ? 1 : 0 }
+        let rest = tickDts.dropFirst()
+        let maxAfter = rest.max() ?? 0
+        let overAfter = rest.reduce(into: 0) { $0 += $1 > 0.020 ? 1 : 0 }
+        var text = "\(dumpLabel)\n"
+        text.reserveCapacity(count * 16 + 160)
+        for dt in tickDts {
+            text += String(format: "dt %.4f\n", dt)
+        }
+        text += String(
+            format: "max dt %.4f\ndts over 20ms: %d\nmax dt after first %.4f\ndts over 20ms after first: %d\n",
+            maxDt, over, maxAfter, overAfter
+        )
+        Self.appendLog(text)
+        if let data = text.data(using: .utf8) {
+            try? FileHandle.standardOutput.write(contentsOf: data)
+        }
+    }
+
+    /// One line in `/tmp/tomat-genie/log.txt`. Used by the diagnostic launches only.
     static func noteSelfTest(_ text: String) {
-        guard ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1" else { return }
+        guard diagnosticsEnabled else { return }
         appendLog(text)
     }
 
