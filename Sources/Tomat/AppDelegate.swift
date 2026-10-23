@@ -505,9 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         probe.frame.size.width = 480
         probe.layoutSubtreeIfNeeded()
         let fitted = probe.fittingSize.height
-        if fitted.isFinite, fitted > 1 { return fitted }
-        let proposed = probe.sizeThatFits(NSSize(width: 480, height: 2000)).height
-        return proposed.isFinite && proposed > 1 ? proposed : 0
+        return fitted.isFinite && fitted > 1 ? fitted : 0
     }
 
     private func makeMainWindow() -> NSWindow {
