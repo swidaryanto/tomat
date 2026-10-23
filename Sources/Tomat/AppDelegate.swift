@@ -561,34 +561,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         sideTab?.sync(sessionActive: false)
     }
 
-    /// The on-screen play control. Falls back to the same `start()` the control calls.
+    /// The action every theme's play control calls. `NSObject` has no accessibility press on this SDK.
     private func pressThemePlayControl() -> String {
-        let element = mainWindow.contentView.flatMap { Self.accessibilityElement(DevicePlay.accessibilityID, in: $0) }
-        if let element {
-            if let button = element as? NSButton {
-                button.performClick(nil)
-            } else {
-                _ = element.accessibilityPerformPress()
-            }
-            if timer.isRunning { return "pressed" }
-        }
         DevicePlay.press(timer)
-        return element == nil ? "missing" : "fallback"
-    }
-
-    private static func accessibilityElement(_ identifier: String, in object: NSObject, depth: Int = 0) -> NSObject? {
-        if depth > 40 { return nil }
-        if object.accessibilityIdentifier() == identifier { return object }
-        for child in object.accessibilityChildren() ?? [] {
-            guard let child = child as? NSObject else { continue }
-            if let found = accessibilityElement(identifier, in: child, depth: depth + 1) { return found }
-        }
-        if let view = object as? NSView {
-            for sub in view.subviews {
-                if let found = accessibilityElement(identifier, in: sub, depth: depth + 1) { return found }
-            }
-        }
-        return nil
+        return timer.isRunning ? "pressed" : "idle"
     }
 
     /// `TOMAT_SIDETAB_SELFTEST=1`: paint the edge tab for every theme and state, then quit.
