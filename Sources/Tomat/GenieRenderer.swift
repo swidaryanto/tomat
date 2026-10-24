@@ -53,7 +53,7 @@ final class GenieRenderer {
         self.device = device
         self.queue = queue
         self.scale = max(scale, CGFloat(1))
-        guard let msaa = Self.makePipeline(device: device, samples: sampleCount),
+        guard let msaa = Self.makePipeline(device: device, samples: Self.sampleCount),
               let direct = Self.makePipeline(device: device, samples: 1) else {
             if Self.lastBootError.isEmpty { Self.lastBootError = "pipeline" }
             return nil
@@ -61,7 +61,7 @@ final class GenieRenderer {
         self.pipelineMSAA = msaa
         self.pipelineDirect = direct
         var ring: [MTLBuffer] = []
-        let length = MemoryLayout<GPUVertex>.stride * vertexCapacity
+        let length = MemoryLayout<GPUVertex>.stride * Self.vertexCapacity
         for _ in 0..<3 {
             guard let buffer = device.makeBuffer(length: length, options: .storageModeShared) else {
                 Self.lastBootError = "buffer"
