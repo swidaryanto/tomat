@@ -292,10 +292,9 @@ final class GenieAnimator: NSObject {
         startedAt = nil
         previousStamp = nil
         startClock(on: host, screen: overlay?.screen ?? screen)
-        let scale = renderer.scale
         let explicit: Int? = reduceMotion ? 1 : nil
         if renderer.needsWarm(pointSize: frame.size) {
-            let blank = GenieMesh.columns(window: windowRect, tab: tabRect, t: 0, columns: explicit, scale: scale)
+            let blank = GenieMesh.columns(window: windowRect, tab: tabRect, t: 0, columns: explicit, scale: renderer.scale)
             renderer.warm(blank, on: metal, pointSize: frame.size)
             CATransaction.flush()
         }
