@@ -686,8 +686,6 @@ private struct LabelField: View {
                 alignment: leading ? .left : .center,
                 fontSize: size,
                 textColor: NSColor(theme.label),
-                placeholder: placeholderText,
-                placeholderColor: NSColor(placeholderColor),
                 onCommit: { text in
                     timer.setLabel(text)
                     editing = false
@@ -757,8 +755,6 @@ private struct InlineLabelEditor: NSViewRepresentable {
     var alignment: NSTextAlignment
     var fontSize: CGFloat
     var textColor: NSColor
-    var placeholder: String
-    var placeholderColor: NSColor
     var onCommit: (String) -> Void
     var onCancel: () -> Void
 
@@ -770,7 +766,6 @@ private struct InlineLabelEditor: NSViewRepresentable {
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        (field.cell as? NSCell)?.focusRingType = .none
         field.usesSingleLineMode = true
         field.maximumNumberOfLines = 1
         field.lineBreakMode = .byTruncatingTail
@@ -801,10 +796,9 @@ private struct InlineLabelEditor: NSViewRepresentable {
         field.font = font
         field.textColor = textColor
         field.alignment = alignment
-        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
-            .font: font,
-            .foregroundColor: placeholderColor,
-        ])
+        // The prompt is the resting SwiftUI text. Putting it on the field keeps it
+        // on screen after the click, with the caret sitting in the phrase.
+        field.placeholderAttributedString = nil
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -864,11 +858,8 @@ private struct InlineLabelEditor: NSViewRepresentable {
 }
 
 /// Borderless field that accepts the click and selects its text when it becomes first responder.
-/// The hit area already shows the I-beam. The system insertion cursor that AppKit adds on focus
-/// is a second cursor, so it stays hidden. The I-beam remains.
 private final class EditorField: NSTextField {
     private var didFocus = false
-    private var hidingCursor = false
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -881,51 +872,13 @@ private final class EditorField: NSTextField {
             window.makeKey()
             window.makeFirstResponder(self)
             self.currentEditor()?.selectAll(nil)
-            self.hideClickCursor()
         }
     }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok {
-            currentEditor()?.selectAll(nil)
-            hideClickCursor()
-            // The indicator is attached after focus returns. Hide it on the next turn too.
-            DispatchQueue.main.async { [weak self] in self?.hideClickCursor() }
-        }
+        if ok { currentEditor()?.selectAll(nil) }
         return ok
-    }
-
-    override func didAddSubview(_ subview: NSView) {
-        super.didAddSubview(subview)
-        hideClickCursor()
-    }
-
-    override func layout() {
-        super.layout()
-        hideClickCursor()
-    }
-
-    /// AppKit inserts `NSTextInsertionIndicator` when the field editor focuses. Hide that bar.
-    /// The mouse I-beam from the title's cursor rect is unchanged.
-    private func hideClickCursor() {
-        guard !hidingCursor else { return }
-        hidingCursor = true
-        defer { hidingCursor = false }
-        if let editor = currentEditor() as? NSTextView {
-            editor.focusRingType = .none
-            Self.hideInsertionIndicators(in: editor)
-        }
-        Self.hideInsertionIndicators(in: self)
-    }
-
-    private static func hideInsertionIndicators(in view: NSView) {
-        if let indicator = view as? NSTextInsertionIndicator, indicator.displayMode != .hidden {
-            indicator.displayMode = .hidden
-        }
-        for subview in view.subviews {
-            hideInsertionIndicators(in: subview)
-        }
     }
 }
 
