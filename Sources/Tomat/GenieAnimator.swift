@@ -20,7 +20,7 @@ struct GenieRunStats {
     var cornerAlpha: Int = -1
     /// Shadow alpha under the window at t = 0. -1 when not measured.
     var shadowAlpha: Int = -1
-    /// Max one-pixel step of the t = 0.50 contour. -1 when not measured.
+    /// Largest strip step on the t = 0.50 taper. -1 when not measured. A smooth edge stays under 3.
     var stairJump: Int = -1
     var finished: Bool = false
     /// Why a run never drew. Empty when the clock actually ticked.
@@ -90,6 +90,10 @@ final class GenieAnimator: NSObject {
     private var startedAt: CFTimeInterval?
     private var previousStamp: CFTimeInterval?
     private var running = false
+    /// False while the link is priming and the drawable pool is filled. Those callbacks are not frames.
+    private var measuring = false
+    /// When measuring began. The backup timer waits past this so it cannot race the link.
+    private var measuringSince: CFTimeInterval = 0
     /// A hide that started the display link, not a capture miss that only ordered the window out.
     private(set) var lastHidePlayed = false
     private var onFinish: (() -> Void)?
@@ -278,13 +282,20 @@ final class GenieAnimator: NSObject {
         runDuration = Self.seconds(full)
 
         // On screen before the first drawable. Frame 0 is flushed before the real window goes away.
-        // A new screen size fills the drawable pool here, so that cost is not a measured gap.
+        // The link runs during that wait so its first irregular interval is not a measured frame,
+        // and the real column grid is drawn once here so the clock does not build it.
         overlay?.alphaValue = CGFloat(1)
         overlay?.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
         renderer.configure(metal, pointSize: frame.size)
+        measuring = false
+        startedAt = nil
+        previousStamp = nil
+        startClock(on: host, screen: overlay?.screen ?? screen)
+        let scale = renderer.scale
+        let explicit: Int? = reduceMotion ? 1 : nil
         if renderer.needsWarm(pointSize: frame.size) {
-            let blank = GenieMesh.vertices(window: windowRect, tab: tabRect, t: 0, columns: 1)
+            let blank = GenieMesh.columns(window: windowRect, tab: tabRect, t: 0, columns: explicit, scale: scale)
             renderer.warm(blank, on: metal, pointSize: frame.size)
             CATransaction.flush()
         }
@@ -293,6 +304,9 @@ final class GenieAnimator: NSObject {
         drawPose(sync: true)
         CATransaction.commit()
         CATransaction.flush()
+        // The handoff frame waited on the window server. Animation frames must not, and
+        // changing the flag inside the first clock callback was a one-frame hitch.
+        metal.presentsWithTransaction = false
         let overlayShown = CACurrentMediaTime()
         window.alphaValue = CGFloat(0)
         window.orderOut(nil)
@@ -301,7 +315,8 @@ final class GenieAnimator: NSObject {
 
         startedAt = nil
         previousStamp = nil
-        startClock(on: host, screen: overlay?.screen ?? screen)
+        measuringSince = CACurrentMediaTime()
+        measuring = true
         if hiding { lastHidePlayed = true }
     }
 
@@ -388,12 +403,16 @@ final class GenieAnimator: NSObject {
     private func advanceFromLinkOnMain(target: CFTimeInterval, stamp: CFTimeInterval) {
         guard running else { return }
         sawLink = true
+        // Callbacks during warmup are how the link settles. They are not animation frames.
+        guard measuring else { return }
         let now = target > 1 ? target : (stamp > 1 ? stamp : CACurrentMediaTime())
         advance(now: now)
     }
 
     private func advanceFromPulseOnMain(_ now: CFTimeInterval) {
-        guard running, !sawLink else { return }
+        guard running, measuring, !sawLink else { return }
+        // Give the link a few vsyncs. A timer sample before that opens a fake long gap.
+        if now - measuringSince < 0.12 { return }
         advance(now: now)
     }
 
@@ -461,11 +480,12 @@ final class GenieAnimator: NSObject {
         guard let renderer, let metalLayer else { return }
         let amount = crossfading ? (CGFloat(1) - pose) : Self.tipFade(pose)
         let alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
-        let mesh: [GenieVertex]
+        let scale = renderer.scale
+        let mesh: [GenieColumn]
         if crossfading {
-            mesh = GenieMesh.vertices(window: windowRect, tab: tabRect, t: 0, columns: 1)
+            mesh = GenieMesh.columns(window: windowRect, tab: tabRect, t: 0, columns: 1, scale: scale)
         } else {
-            mesh = GenieMesh.vertices(window: windowRect, tab: tabRect, t: pose)
+            mesh = GenieMesh.columns(window: windowRect, tab: tabRect, t: pose, scale: scale)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -487,7 +507,7 @@ final class GenieAnimator: NSObject {
             try? Data(text.utf8).write(to: Self.dumpDirectory.appendingPathComponent("mesh.txt"))
         }
         for mark in marks {
-            let mesh = GenieMesh.vertices(window: windowRect, tab: tabRect, t: mark.0)
+            let mesh = GenieMesh.columns(window: windowRect, tab: tabRect, t: mark.0, scale: renderer.scale)
             // t = 0 is compared with the snapshot at full opacity. Later frames keep the genie fade.
             let alpha: CGFloat
             if mark.0 <= 0 {
@@ -508,11 +528,9 @@ final class GenieAnimator: NSObject {
                 runStats.shadowAlpha = rendered.shadowAlpha
                 if let shot {
                     writePNG(shot, name: "\(name)-snapshot.png")
-                    let match = GenieRenderer.interiorMismatch(
+                    let match = GenieRenderer.orientationMatch(
                         snapshot: shot,
-                        rendered: rendered.image,
-                        window: contentRect,
-                        overlay: overlayPointSize
+                        rendered: rendered.image
                     )
                     runStats.t0Samples = match.samples
                     runStats.t0Mismatch = match.upright

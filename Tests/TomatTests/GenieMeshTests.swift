@@ -6,10 +6,21 @@ import XCTest
 final class GenieMeshTests: XCTestCase {
     private let tab = CGRect(x: 1410, y: 420, width: 30, height: 60)
 
-    func testColumnCountStepsUpAbove800() {
-        XCTAssertEqual(GenieMesh.columnCount(forWindowWidth: 800), 64)
-        XCTAssertEqual(GenieMesh.columnCount(forWindowWidth: 800.1), 128)
-        XCTAssertEqual(GenieMesh.columnCount(forWindowWidth: 480), 64)
+    func testColumnCountTracksPixels() {
+        // Default scale is 2, so a 480pt window is 960 columns: one per Retina pixel.
+        XCTAssertEqual(GenieMesh.columnCount(forWindowWidth: 480), 960)
+        XCTAssertEqual(GenieMesh.columnCount(forWindowWidth: 200), 512)
+        XCTAssertEqual(GenieMesh.columnCount(forWindowWidth: 800), GenieMesh.maxColumns)
+        XCTAssertEqual(GenieMesh.columnCount(forWindowWidth: 100, scale: 1), 512)
+    }
+
+    func testSampleUPacksTowardTheTab() {
+        let columns = 64
+        let first = GenieMesh.sampleU(column: 1, columns: columns) - GenieMesh.sampleU(column: 0, columns: columns)
+        let last = GenieMesh.sampleU(column: columns, columns: columns) - GenieMesh.sampleU(column: columns - 1, columns: columns)
+        XCTAssertEqual(GenieMesh.sampleU(column: 0, columns: columns), 0, accuracy: 0.0001)
+        XCTAssertEqual(GenieMesh.sampleU(column: columns, columns: columns), 1, accuracy: 0.0001)
+        XCTAssertGreaterThan(first, last * 4)
     }
 
     func testRestPoseIsTheWindow() {
@@ -21,7 +32,7 @@ final class GenieMeshTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(columns, 64)
         XCTAssertEqual(vertices.count, (columns + 1) * (rows + 1))
         for column in 0...columns {
-            let u = CGFloat(column) / CGFloat(columns)
+            let u = GenieMesh.sampleU(column: column, columns: columns)
             for row in 0...rows {
                 let v = CGFloat(row) / CGFloat(rows)
                 let vertex = vertices[GenieMesh.index(row: row, column: column, columns: columns)]
@@ -39,7 +50,7 @@ final class GenieMeshTests: XCTestCase {
         let columns = GenieMesh.columnCount(forWindowWidth: window.width)
         let rows = GenieMesh.rowCount
         for column in 0...columns {
-            let u = CGFloat(column) / CGFloat(columns)
+            let u = GenieMesh.sampleU(column: column, columns: columns)
             let bottom = vertices[GenieMesh.index(row: rows, column: column, columns: columns)]
             let top = vertices[GenieMesh.index(row: 0, column: column, columns: columns)]
             XCTAssertEqual(bottom.x, window.minX + u * window.width, accuracy: 0.001)

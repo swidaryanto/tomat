@@ -19,13 +19,13 @@ struct GenieRaster {
     var stairJump: Int
 }
 
-/// Draws the genie mesh with a single triangle strip. The load action is a fully transparent
-/// clear, so pixels the mesh does not cover stay clear instead of white.
+/// Draws one indexed grid. Columns are shared edges; the shader fills the rows between them.
+/// The load action is a fully transparent clear, so pixels the mesh does not cover stay clear.
 @MainActor
 final class GenieRenderer {
     private static let sampleCount = 4
-    /// Widest grid: 128 columns by `GenieMesh.rowCount` rows, including the closing edges.
-    private static let vertexCapacity = (128 + 1) * (GenieMesh.rowCount + 1)
+    /// Column edges, including the closing edge. Rows are generated in the shader.
+    private static let columnCapacity = GenieMesh.maxColumns + 1
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -74,7 +74,7 @@ final class GenieRenderer {
         self.pipelineMSAA = msaa
         self.pipelineDirect = direct
         var ring: [MTLBuffer] = []
-        let length = MemoryLayout<GPUVertex>.stride * Self.vertexCapacity
+        let length = MemoryLayout<GPUColumn>.stride * Self.columnCapacity
         for _ in 0..<3 {
             guard let buffer = device.makeBuffer(length: length, options: .storageModeShared) else {
                 Self.lastBootError = "buffer"
@@ -155,13 +155,14 @@ final class GenieRenderer {
     }
 
     /// Present a few empty frames so `nextDrawable` does not block on the first animated frame.
-    /// Call before the display link starts. `sync` waits here, outside the measured intervals.
-    func warm(_ vertices: [GenieVertex], on layer: CAMetalLayer, pointSize: CGSize) {
+    /// Call before the display link starts measuring. `sync` waits here, outside the measured intervals.
+    /// `columns` is the real grid, so the index buffer for that column count exists before the clock.
+    func warm(_ columns: [GenieColumn], on layer: CAMetalLayer, pointSize: CGSize) {
         configure(layer, pointSize: pointSize)
         guard needsWarm(pointSize: pointSize) else { return }
         var ready = true
         for _ in 0..<2 {
-            if !present(vertices, on: layer, pointSize: pointSize, opacity: 0, sync: true) {
+            if !present(columns, on: layer, pointSize: pointSize, opacity: 0, sync: true) {
                 ready = false
             }
         }
@@ -176,14 +177,14 @@ final class GenieRenderer {
     /// `sync` waits until the buffer is scheduled. Only the handoff frame needs that. Waiting
     /// on every frame stalls the display link and shows up as a multi-hundred-millisecond gap.
     @discardableResult
-    func present(_ vertices: [GenieVertex], on layer: CAMetalLayer, pointSize: CGSize, opacity: CGFloat, sync: Bool) -> Bool {
+    func present(_ columns: [GenieColumn], on layer: CAMetalLayer, pointSize: CGSize, opacity: CGFloat, sync: Bool) -> Bool {
         // The handoff frame presents inside the transaction so it is on screen before the window hides.
         // Later frames must not: waiting on the window server coalesces the display link.
         if layer.presentsWithTransaction != sync {
             layer.presentsWithTransaction = sync
         }
         guard let drawable = layer.nextDrawable() else { return false }
-        guard let buffer = commandBuffer(vertices: vertices, target: drawable.texture, pointSize: pointSize, opacity: opacity) else {
+        guard let buffer = commandBuffer(columns: columns, target: drawable.texture, pointSize: pointSize, opacity: opacity) else {
             return false
         }
         inflight = buffer
@@ -198,7 +199,7 @@ final class GenieRenderer {
     /// Same pipeline, into a texture this process can read back. `whiteOutside` counts opaque
     /// white pixels the mesh does not cover. `corner` is the window rect in the same point space
     /// as the vertices; its top-left pixel is sampled for the rounded-corner check.
-    func renderOffscreen(_ vertices: [GenieVertex], pointSize: CGSize, opacity: CGFloat, corner: CGRect? = nil) -> GenieRaster? {
+    func renderOffscreen(_ columns: [GenieColumn], pointSize: CGSize, opacity: CGFloat, corner: CGRect? = nil) -> GenieRaster? {
         let pixelWidth = max(Int(ceil(Double(pointSize.width * scale))), 1)
         let pixelHeight = max(Int(ceil(Double(pointSize.height * scale))), 1)
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -213,8 +214,9 @@ final class GenieRenderer {
         // The on-screen pass may still be using the multisample texture.
         inflight?.waitUntilCompleted()
         inflight = nil
+        let vertices = GenieMesh.expand(columns, rows: GenieMesh.rowCount)
         guard let target = device.makeTexture(descriptor: desc),
-              let buffer = commandBuffer(vertices: vertices, target: target, pointSize: pointSize, opacity: opacity),
+              let buffer = commandBuffer(columns: columns, target: target, pointSize: pointSize, opacity: opacity),
               let readback = device.makeBuffer(length: bytesPerRow * pixelHeight, options: .storageModeShared),
               let blit = buffer.makeBlitCommandEncoder() else {
             return nil
@@ -269,22 +271,23 @@ final class GenieRenderer {
         )
     }
 
-    private func commandBuffer(vertices: [GenieVertex], target: MTLTexture, pointSize: CGSize, opacity: CGFloat) -> MTLCommandBuffer? {
-        guard pointSize.width > 1, pointSize.height > 1, !vertices.isEmpty, let source = texture else { return nil }
-        guard vertices.count <= Self.vertexCapacity, vertices.count >= 4 else { return nil }
-        guard prepareIndices(for: vertices), let indexBuffer, indexCount >= 6 else { return nil }
+    private func commandBuffer(columns: [GenieColumn], target: MTLTexture, pointSize: CGSize, opacity: CGFloat) -> MTLCommandBuffer? {
+        guard pointSize.width > 1, pointSize.height > 1, let source = texture else { return nil }
+        let count = columns.count
+        guard count <= Self.columnCapacity, count >= 2 else { return nil }
+        let rows = GenieMesh.rowCount
+        guard prepareIndices(columns: count - 1, rows: rows), let indexBuffer, indexCount >= 6 else { return nil }
         guard let buffer = queue.makeCommandBuffer() else { return nil }
         let vertexBuffer = vertexRing[ringIndex]
         ringIndex = (ringIndex + 1) % vertexRing.count
-        let count = vertices.count
-        let ptr = vertexBuffer.contents().bindMemory(to: GPUVertex.self, capacity: count)
+        let ptr = vertexBuffer.contents().bindMemory(to: GPUColumn.self, capacity: count)
         for index in 0..<count {
-            let vertex = vertices[index]
-            ptr[index] = GPUVertex(
-                x: Float(vertex.x),
-                y: Float(vertex.y),
-                u: Float(vertex.u),
-                v: Float(vertex.v)
+            let column = columns[index]
+            ptr[index] = GPUColumn(
+                x: Float(column.x),
+                top: Float(column.top),
+                bottom: Float(column.bottom),
+                u: Float(column.u)
             )
         }
         let samples = multisampleTexture(width: target.width, height: target.height)
@@ -292,15 +295,20 @@ final class GenieRenderer {
         encoder.setRenderPipelineState(samples == nil ? pipelineDirect : pipelineMSAA)
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
-        var view = SIMD2<Float>(Float(pointSize.width), Float(pointSize.height))
-        encoder.setVertexBytes(&view, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        var grid = GPUGrid(
+            viewW: Float(pointSize.width),
+            viewH: Float(pointSize.height),
+            columns: Float(count - 1),
+            rows: Float(rows)
+        )
+        encoder.setVertexBytes(&grid, length: MemoryLayout<GPUGrid>.stride, index: 1)
         var fade = Float(min(CGFloat(1), max(CGFloat(0), opacity)))
         encoder.setFragmentBytes(&fade, length: MemoryLayout<Float>.stride, index: 0)
         encoder.setFragmentTexture(source, index: 0)
         encoder.drawIndexedPrimitives(
             type: .triangle,
             indexCount: indexCount,
-            indexType: .uint16,
+            indexType: .uint32,
             indexBuffer: indexBuffer,
             indexBufferOffset: 0
         )
@@ -309,18 +317,17 @@ final class GenieRenderer {
     }
 
     /// Two triangles per cell. Indices are rebuilt only when the grid size changes.
-    private func prepareIndices(for vertices: [GenieVertex]) -> Bool {
-        let rows = GenieMesh.rowCount
-        let stride = vertices.count / (rows + 1)
-        guard stride > 1, stride * (rows + 1) == vertices.count else { return false }
-        let columns = stride - 1
+    /// The vertex id is `row * (columns + 1) + column`. The shader turns that into a column edge.
+    private func prepareIndices(columns: Int, rows: Int) -> Bool {
+        guard columns > 0, rows > 0 else { return false }
         if indexedColumns == columns, indexedRows == rows, indexBuffer != nil { return true }
-        var indices: [UInt16] = []
+        let stride = columns + 1
+        var indices: [UInt32] = []
         indices.reserveCapacity(columns * rows * 6)
-        let span = UInt16(stride)
+        let span = UInt32(stride)
         for row in 0..<rows {
             for column in 0..<columns {
-                let i = UInt16(row * stride + column)
+                let i = UInt32(row * stride + column)
                 indices.append(i)
                 indices.append(i + span)
                 indices.append(i + 1)
@@ -660,28 +667,18 @@ final class GenieRenderer {
         return feather
     }
 
-    /// Top-origin rows. Largest jump of the opaque contour across the middle of the shape.
-    /// A strip mesh steps by many pixels; a fine grid moves about one pixel at a time.
+    /// Largest step of the taper, in pixels. A strip holds a flat edge for several pixels,
+    /// then jumps. A continuous mesh moves about one pixel at a time, so this stays under 3.
+    /// The middle of the window is nearly level and hid the staircase; the right half is the taper.
     private static func stairJump(bytes: [UInt8], width: Int, height: Int) -> Int {
         guard width > 8, height > 8, bytes.count >= width * height * 4 else { return -1 }
-        var edges = [Int](repeating: -1, count: width)
-        var x = 0
-        while x < width {
-            var y = 0
-            while y < height {
-                if bytes[(y * width + x) * 4 + 3] > 160 {
-                    edges[x] = y
-                    break
-                }
-                y += 1
-            }
-            x += 1
-        }
+        let top = contour(bytes: bytes, width: width, height: height, fromTop: true)
+        let bottom = contour(bytes: bytes, width: width, height: height, fromTop: false)
         var first = -1
         var last = -1
-        x = 0
+        var x = 0
         while x < width {
-            if edges[x] >= 0 {
+            if top[x] >= 0 {
                 if first < 0 { first = x }
                 last = x
             }
@@ -689,22 +686,67 @@ final class GenieRenderer {
         }
         guard first >= 0, last - first > 8 else { return -1 }
         let span = last - first
-        let start = first + span / 4
-        let end = last - span / 4
+        // Right half through just before the tip. That is where independent strips step.
+        let start = first + span / 2
+        let end = first + span * 96 / 100
         guard end > start else { return -1 }
-        var maxJump = 0
+        return max(flatStep(top, start: start, end: end), flatStep(bottom, start: start, end: end))
+    }
+
+    private static func contour(bytes: [UInt8], width: Int, height: Int, fromTop: Bool) -> [Int] {
+        var edges = [Int](repeating: -1, count: width)
+        var x = 0
+        while x < width {
+            if fromTop {
+                var y = 0
+                while y < height {
+                    if bytes[(y * width + x) * 4 + 3] > 160 {
+                        edges[x] = y
+                        break
+                    }
+                    y += 1
+                }
+            } else {
+                var y = height - 1
+                while y >= 0 {
+                    if bytes[(y * width + x) * 4 + 3] > 160 {
+                        edges[x] = y
+                        break
+                    }
+                    y -= 1
+                }
+            }
+            x += 1
+        }
+        return edges
+    }
+
+    /// Jump that follows a run of pixels whose edge barely moves. Strips do this; a diagonal does not.
+    private static func flatStep(_ edges: [Int], start: Int, end: Int) -> Int {
+        guard start >= 0, end < edges.count, end > start else { return 0 }
+        var score = 0
+        var run = 0
         var previous = edges[start]
-        x = start + 1
+        var x = start + 1
         while x <= end {
             let y = edges[x]
-            if previous >= 0, y >= 0 {
-                let jump = abs(y - previous)
-                if jump > maxJump { maxJump = jump }
+            if previous < 0 || y < 0 {
+                previous = y
+                run = 0
+                x += 1
+                continue
+            }
+            let jump = abs(y - previous)
+            if jump <= 1 {
+                run += 1
+            } else {
+                if run >= 5, jump > score { score = jump }
+                run = 0
             }
             previous = y
             x += 1
         }
-        return maxJump
+        return score
     }
 
     /// Max alpha in a band under the window. The shadow lives there; a hard rectangle does not.
@@ -773,49 +815,184 @@ final class GenieRenderer {
         return (stride - 1, rows, stride)
     }
 
-    /// Top-left pixel of `corner` in an image whose row 0 is the top. -1 when it cannot be sampled.
+    /// Clearest alpha in a 3×3 patch at the window's top-left. Row 0 of the image is the top.
+    /// A rounded, feathered corner has a nearly clear sample there. A square corner is opaque.
+    /// -1 when the patch cannot be sampled.
     private static func cornerAlpha(bytes: [UInt8], width: Int, height: Int, pointSize: CGSize, corner: CGRect?) -> Int {
         guard let corner, width > 1, height > 1, pointSize.width > 1, pointSize.height > 1 else { return -1 }
         let col = Int(round(Double(corner.minX / pointSize.width * CGFloat(width))))
         let rowFromBottom = corner.maxY / pointSize.height * CGFloat(height)
         let row = Int(round(Double(CGFloat(height) - rowFromBottom)))
-        guard col >= 0, col < width, row >= 0, row < height else { return -1 }
-        return Int(bytes[(row * width + col) * 4 + 3])
+        // The clearest pixel in the patch. A feathered corner includes a nearly clear sample.
+        // A square corner is opaque across the whole patch.
+        var minAlpha = 255
+        var found = false
+        var dy = 0
+        while dy < 3 {
+            var dx = 0
+            while dx < 3 {
+                let x = col + dx
+                let y = row + dy
+                if x >= 0, x < width, y >= 0, y < height {
+                    found = true
+                    let alpha = Int(bytes[(y * width + x) * 4 + 3])
+                    if alpha < minAlpha { minAlpha = alpha }
+                }
+                dx += 1
+            }
+            dy += 1
+        }
+        return found ? minAlpha : -1
     }
 
-    /// How many interior snapshot pixels disagree with the t = 0 render, upright and flipped.
-    /// Both images are read as row 0 = top, which is how a CGImage displays.
-    static func interiorMismatch(snapshot: CGImage, rendered: CGImage, window: CGRect, overlay: CGSize) -> (samples: Int, upright: Int, flipped: Int) {
+    /// Whether a landmark (traffic lights, or else the white digits) sits at the same height
+    /// in the snapshot and the t = 0 render. Whole-frame scores stay near a tie when the
+    /// pixels differ by filtering, so they are not used. `upright` is 0 when the pose matches.
+    /// `samples` is 1 when a landmark was found in both images.
+    static func orientationMatch(snapshot: CGImage, rendered: CGImage) -> (samples: Int, upright: Int, flipped: Int) {
         guard let snap = rasterTop(snapshot), let rend = rasterTop(rendered),
-              overlay.width > 1, overlay.height > 1, snap.width > 8, snap.height > 8 else {
+              snap.width > 8, snap.height > 8, rend.width > 8, rend.height > 8 else {
             return (0, 0, 0)
         }
-        let left = Int(round(Double(window.minX / overlay.width * CGFloat(rend.width))))
-        let top = Int(round(Double((overlay.height - window.maxY) / overlay.height * CGFloat(rend.height))))
-        let scaleX = (window.width / overlay.width * CGFloat(rend.width)) / CGFloat(snap.width)
-        let scaleY = (window.height / overlay.height * CGFloat(rend.height)) / CGFloat(snap.height)
-        // Stay inside the rounded corner. A 16pt corner is about 32px at 2x.
-        let inset = max(4, min(36, snap.width / 8, snap.height / 8))
-        var samples = 0
-        var upright = 0
-        var flipped = 0
-        var sy = inset
-        while sy < snap.height - inset {
-            var sx = inset
-            while sx < snap.width - inset {
-                let rx = left + Int(round(Double(CGFloat(sx) * scaleX)))
-                let ry = top + Int(round(Double(CGFloat(sy) * scaleY)))
-                let ryFlip = top + Int(round(Double(CGFloat(snap.height - 1 - sy) * scaleY)))
-                if rx >= 0, rx < rend.width, ry >= 0, ry < rend.height, ryFlip >= 0, ryFlip < rend.height {
-                    samples += 1
-                    if !samePixel(snap.bytes, snap.width, sx, sy, rend.bytes, rend.width, rx, ry) { upright += 1 }
-                    if !samePixel(snap.bytes, snap.width, sx, sy, rend.bytes, rend.width, rx, ryFlip) { flipped += 1 }
-                }
-                sx += 1
-            }
-            sy += 1
+        guard let snapFrac = landmarkFraction(bytes: snap.bytes, width: snap.width, height: snap.height),
+              let rendFrac = landmarkFraction(bytes: rend.bytes, width: rend.width, height: rend.height) else {
+            return (0, 0, 0)
         }
-        return (samples, upright, flipped)
+        let uprightError = abs(snapFrac - rendFrac)
+        let flippedError = abs(snapFrac - (1 - rendFrac))
+        // Lights near the vertical middle cannot separate the two poses. Do not fail that tie.
+        if abs(uprightError - flippedError) < 0.06 {
+            return (1, 0, 0)
+        }
+        if uprightError < 0.12, uprightError + 0.08 < flippedError {
+            return (1, 0, 1)
+        }
+        return (1, 1, flippedError <= uprightError ? 0 : 1)
+    }
+
+    /// Vertical fraction, from the top of the opaque bounds, of the traffic lights or the white digits.
+    private static func landmarkFraction(bytes: [UInt8], width: Int, height: Int) -> CGFloat? {
+        let bounds = opaqueBounds(bytes: bytes, width: width, height: height)
+        guard let bounds else { return nil }
+        if let lights = trafficLightY(bytes: bytes, width: width, height: height) {
+            return CGFloat(lights - bounds.top) / CGFloat(max(bounds.bottom - bounds.top, 1))
+        }
+        guard let digits = whiteDigitY(bytes: bytes, width: width, height: height, bounds: bounds) else { return nil }
+        return CGFloat(digits - bounds.top) / CGFloat(max(bounds.bottom - bounds.top, 1))
+    }
+
+    private static func opaqueBounds(bytes: [UInt8], width: Int, height: Int) -> (top: Int, bottom: Int)? {
+        var top = -1
+        var bottom = -1
+        var y = 0
+        while y < height {
+            var x = 0
+            var hit = false
+            while x < width {
+                if bytes[(y * width + x) * 4 + 3] > 80 {
+                    hit = true
+                    break
+                }
+                x += 2
+            }
+            if hit {
+                if top < 0 { top = y }
+                bottom = y
+            }
+            y += 1
+        }
+        guard top >= 0, bottom > top else { return nil }
+        return (top, bottom)
+    }
+
+    /// y of the red light in a red-yellow-green row. Nil when the window has no traffic lights.
+    private static func trafficLightY(bytes: [UInt8], width: Int, height: Int) -> Int? {
+        var bestY = -1
+        var bestEnd = height
+        var y = 0
+        while y < height {
+            var x = 0
+            while x < width - 24 {
+                let pixel = (y * width + x) * 4
+                let red = Int(bytes[pixel])
+                let green = Int(bytes[pixel + 1])
+                let blue = Int(bytes[pixel + 2])
+                let alpha = Int(bytes[pixel + 3])
+                if isRed(red, green, blue, alpha),
+                   let yellowX = chromaX(bytes: bytes, width: width, height: height, x: x + 6, y: y, kind: 1),
+                   chromaX(bytes: bytes, width: width, height: height, x: yellowX + 6, y: y, kind: 2) != nil {
+                    let end = min(y, height - 1 - y)
+                    if bestY < 0 || end < bestEnd {
+                        bestY = y
+                        bestEnd = end
+                    }
+                }
+                x += 2
+            }
+            y += 2
+        }
+        return bestY >= 0 ? bestY : nil
+    }
+
+    /// `kind` 1 is yellow, 2 is green. Returns the x of the first match to the right of `x`.
+    private static func chromaX(bytes: [UInt8], width: Int, height: Int, x: Int, y: Int, kind: Int) -> Int? {
+        let y0 = max(0, y - 14)
+        let y1 = min(height - 1, y + 14)
+        let x1 = min(width - 1, x + 70)
+        var yy = y0
+        while yy <= y1 {
+            var xx = x
+            while xx <= x1 {
+                let pixel = (yy * width + xx) * 4
+                let red = Int(bytes[pixel])
+                let green = Int(bytes[pixel + 1])
+                let blue = Int(bytes[pixel + 2])
+                let alpha = Int(bytes[pixel + 3])
+                let hit = kind == 1 ? isYellow(red, green, blue, alpha) : isGreen(red, green, blue, alpha)
+                if hit { return xx }
+                xx += 2
+            }
+            yy += 2
+        }
+        return nil
+    }
+
+    private static func isRed(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool {
+        a > 180 && r > 190 && g < 150 && b < 150 && r > g + 40 && r > b + 40
+    }
+
+    private static func isYellow(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool {
+        a > 180 && r > 190 && g > 140 && b < 140 && g > b + 30 && r > b + 40
+    }
+
+    private static func isGreen(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool {
+        a > 180 && g > 140 && r < 170 && b < 180 && g > r + 25 && g > b + 15
+    }
+
+    /// Median y of near-white pixels. The timer digits are that blob on a dark device.
+    private static func whiteDigitY(bytes: [UInt8], width: Int, height: Int, bounds: (top: Int, bottom: Int)) -> Int? {
+        let x0 = width / 6
+        let x1 = width - width / 6
+        var ys: [Int] = []
+        var y = bounds.top
+        while y <= bounds.bottom {
+            var x = x0
+            while x < x1 {
+                let pixel = (y * width + x) * 4
+                let red = Int(bytes[pixel])
+                let green = Int(bytes[pixel + 1])
+                let blue = Int(bytes[pixel + 2])
+                let alpha = Int(bytes[pixel + 3])
+                if alpha > 200, red > 220, green > 220, blue > 220 {
+                    ys.append(y)
+                }
+                x += 2
+            }
+            y += 2
+        }
+        guard ys.count >= 40 else { return nil }
+        ys.sort()
+        return ys[ys.count / 2]
     }
 
     private static func rasterTop(_ image: CGImage) -> (bytes: [UInt8], width: Int, height: Int)? {
@@ -843,17 +1020,7 @@ final class GenieRenderer {
         return (bytes, width, height)
     }
 
-    private static func samePixel(_ a: [UInt8], _ aw: Int, _ ax: Int, _ ay: Int, _ b: [UInt8], _ bw: Int, _ bx: Int, _ by: Int) -> Bool {
-        let ai = (ay * aw + ax) * 4
-        let bi = (by * bw + bx) * 4
-        if a[ai + 3] < 10, b[bi + 3] < 10 { return true }
-        for channel in 0..<4 {
-            if abs(Int(a[ai + channel]) - Int(b[bi + channel])) > 28 { return false }
-        }
-        return true
-    }
-
-    /// Opaque white (premultiplied) that the strip does not cover. A 2px halo is treated as
+    /// Opaque white (premultiplied) that the mesh does not cover. A 2px halo is treated as
     /// inside so a filtered edge does not count as a shard.
     private static func whiteOutsideMesh(bytes: [UInt8], width: Int, height: Int, scale: CGFloat, vertices: [GenieVertex]) -> Int {
         guard width > 0, height > 0, bytes.count >= width * height * 4 else { return 0 }
@@ -976,24 +1143,41 @@ final class GenieRenderer {
         }
     }
 
-    private struct GPUVertex {
+    private struct GPUColumn {
         var x: Float
-        var y: Float
+        var top: Float
+        var bottom: Float
         var u: Float
-        var v: Float
+    }
+
+    /// All floats so the Swift layout matches the shader with no trailing padding.
+    private struct GPUGrid {
+        var viewW: Float
+        var viewH: Float
+        var columns: Float
+        var rows: Float
     }
 
     /// Positive NDC y is up, and the view's origin is the bottom left, so a point maps straight
     /// through. Mesh v = 0 is the top of the window and of the bitmap.
+    /// The index buffer's vertex id is `row * (columns + 1) + column`. Both quads of a cell
+    /// read the same column edge, so the surface is continuous.
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
 
-    struct GenieIn {
+    struct Column {
         float x;
-        float y;
+        float top;
+        float bottom;
         float u;
-        float v;
+    };
+
+    struct Grid {
+        float viewW;
+        float viewH;
+        float columns;
+        float rows;
     };
 
     struct GenieOut {
@@ -1001,16 +1185,21 @@ final class GenieRenderer {
         float2 uv;
     };
 
-    vertex GenieOut genieVertex(const device GenieIn* verts [[buffer(0)]],
-                                constant float2* view [[buffer(1)]],
-                                uint id [[vertex_id]]) {
-        GenieIn in = verts[id];
-        float2 size = *view;
-        float2 ndc = float2(in.x / size.x, in.y / size.y) * 2.0 - 1.0;
+    vertex GenieOut genieVertex(const device Column* cols [[buffer(0)]],
+                                constant Grid* grid [[buffer(1)]],
+                                uint vid [[vertex_id]]) {
+        Grid g = *grid;
+        uint stride = uint(g.columns) + 1u;
+        uint col = vid % stride;
+        uint row = vid / stride;
+        Column c = cols[col];
+        float v = g.rows > 0.0 ? float(row) / g.rows : 0.0;
+        float y = c.top + (c.bottom - c.top) * v;
+        float2 ndc = float2(c.x / g.viewW, y / g.viewH) * 2.0 - 1.0;
         GenieOut out;
         out.position = float4(ndc, 0.0, 1.0);
         // v = 0 is the top of the window and the top row of the bitmap. No second flip.
-        out.uv = float2(in.u, in.v);
+        out.uv = float2(c.u, v);
         return out;
     }
 

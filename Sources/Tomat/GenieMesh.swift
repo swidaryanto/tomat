@@ -32,63 +32,106 @@ enum GenieChrome {
     }
 }
 
+/// One column of the genie. Every row of that column shares `x` and `u`.
+/// `top` is y at v = 0 and `bottom` is y at v = 1. Rows interpolate, so neighboring
+/// columns cannot step: the quad between them is one continuous surface.
+struct GenieColumn: Equatable {
+    var x: CGFloat
+    var top: CGFloat
+    var bottom: CGFloat
+    var u: CGFloat
+}
+
 /// Pure genie mesh. Screen space, y up. The tab sits to the right of the window.
 /// Vertices are a grid, row-major: row 0 is the top (`v` = 0), the last row is the bottom.
 /// Adjacent cells share the corner vertices, so a diagonal in the texture stays continuous.
 enum GenieMesh {
-    /// Rows of the grid. Enough that a curve is a polyline of small segments, not a stack of strips.
-    static let rowCount = 64
+    /// Rows between the top and bottom of a column. The column itself is straight;
+    /// the rows keep each trapezoid small so the texture does not kink across it.
+    static let rowCount = 96
+    /// Cap on columns. One per pixel of a wide window, which is enough for the taper.
+    static let maxColumns = 960
 
-    /// 64 columns, or 128 when the window is wider than 800pt.
-    static func columnCount(forWindowWidth width: CGFloat) -> Int {
-        width > 800 ? 128 : 64
+    /// One column per pixel of `width` at `scale`, and at least 512.
+    /// `sampleU` packs those columns toward the tab, where the taper is steepest.
+    static func columnCount(forWindowWidth width: CGFloat, scale: CGFloat = 2) -> Int {
+        let pixels = max(width, CGFloat(1)) * max(scale, CGFloat(1))
+        let count = max(Int(ceil(Double(pixels))), 512)
+        return min(max(count, 2), maxColumns)
+    }
+
+    /// Column parameter `s` is uniform. `u` is quadratic so the gaps shrink toward the tab (`u` = 1).
+    static func sampleU(column: Int, columns: Int) -> CGFloat {
+        if columns <= 1 { return column <= 0 ? CGFloat(0) : CGFloat(1) }
+        if column <= 0 { return 0 }
+        if column >= columns { return 1 }
+        let s = CGFloat(column) / CGFloat(columns)
+        let remain = CGFloat(1) - s
+        return CGFloat(1) - remain * remain
     }
 
     static func index(row: Int, column: Int, columns: Int) -> Int {
         row * (columns + 1) + column
     }
 
-    /// `(columns + 1) * (rowCount + 1)` shared vertices. `columns` quads across, `rowCount` down.
-    static func vertices(window: CGRect, tab: CGRect, t: CGFloat, columns: Int? = nil) -> [GenieVertex] {
-        let count = max(columns ?? columnCount(forWindowWidth: window.width), 1)
-        let rows = rowCount
-        let n = CGFloat(count)
+    /// Shared column edges. `columns` overrides the automatic count (the crossfade uses 1).
+    static func columns(
+        window: CGRect,
+        tab: CGRect,
+        t: CGFloat,
+        columns explicit: Int? = nil,
+        scale: CGFloat = 2
+    ) -> [GenieColumn] {
+        let count = max(explicit ?? columnCount(forWindowWidth: window.width, scale: scale), 1)
         let progress = clamp(t, 0, 1)
-        var columnX = [CGFloat](repeating: 0, count: count + 1)
-        var columnTop = [CGFloat](repeating: 0, count: count + 1)
-        var columnBottom = [CGFloat](repeating: 0, count: count + 1)
+        var result: [GenieColumn] = []
+        result.reserveCapacity(count + 1)
         if progress <= 0 {
             for index in 0...count {
-                let u = CGFloat(index) / n
-                columnX[index] = window.minX + u * window.width
-                columnTop[index] = window.maxY
-                columnBottom[index] = window.minY
+                let u = sampleU(column: index, columns: count)
+                result.append(GenieColumn(
+                    x: window.minX + u * window.width,
+                    top: window.maxY,
+                    bottom: window.minY,
+                    u: u
+                ))
             }
-        } else {
-            // Bend eases out over t = 0...0.45 from the right edge. Slide eases in over t = 0.3...1.
-            for index in 0...count {
-                let u = CGFloat(index) / n
-                let sample = edge(u: u, t: progress, window: window, tab: tab)
-                columnX[index] = sample.x
-                columnTop[index] = sample.top
-                columnBottom[index] = sample.bottom
-            }
-            // A column that jumps backward folds the mesh into a white shard. Keep x monotonic.
-            for index in 1...count where columnX[index] < columnX[index - 1] {
-                columnX[index] = columnX[index - 1]
-            }
+            return result
         }
+        // Bend eases out over t = 0...0.45 from the right edge. Slide eases in over t = 0.3...1.
+        for index in 0...count {
+            let u = sampleU(column: index, columns: count)
+            let sample = edge(u: u, t: progress, window: window, tab: tab)
+            result.append(GenieColumn(x: sample.x, top: sample.top, bottom: sample.bottom, u: u))
+        }
+        // A column that jumps backward folds the mesh into a white shard. Keep x monotonic.
+        for index in 1...count where result[index].x < result[index - 1].x {
+            result[index].x = result[index - 1].x
+        }
+        return result
+    }
 
+    /// `(columns + 1) * (rowCount + 1)` shared vertices. `columns` quads across, `rowCount` down.
+    /// Rows are linear in `v`, so they match the shader, which expands the same columns.
+    static func vertices(
+        window: CGRect,
+        tab: CGRect,
+        t: CGFloat,
+        columns explicit: Int? = nil,
+        scale: CGFloat = 2
+    ) -> [GenieVertex] {
+        expand(columns(window: window, tab: tab, t: t, columns: explicit, scale: scale), rows: rowCount)
+    }
+
+    static func expand(_ columns: [GenieColumn], rows: Int) -> [GenieVertex] {
+        let rows = max(rows, 1)
         var result: [GenieVertex] = []
-        result.reserveCapacity((count + 1) * (rows + 1))
+        result.reserveCapacity(columns.count * (rows + 1))
         for row in 0...rows {
             let v = CGFloat(row) / CGFloat(rows)
-            for column in 0...count {
-                let u = CGFloat(column) / n
-                let top = columnTop[column]
-                let bottom = columnBottom[column]
-                let y = top + (bottom - top) * v
-                result.append(GenieVertex(x: columnX[column], y: y, u: u, v: v))
+            for column in columns {
+                let y = column.top + (column.bottom - column.top) * v
+                result.append(GenieVertex(x: column.x, y: y, u: column.u, v: v))
             }
         }
         return result
@@ -100,13 +143,16 @@ enum GenieMesh {
         var lines: [String] = []
         lines.append(String(format: "window %.2f %.2f %.2f %.2f", window.minX, window.minY, window.width, window.height))
         lines.append(String(format: "tab %.2f %.2f %.2f %.2f", tab.minX, tab.minY, tab.width, tab.height))
-        lines.append("grid row-major; columns share x; u left to right; v 0 is the top")
+        lines.append("columns share x; rows interpolate top to bottom; u packs toward the tab; v 0 is the top")
         for t in [CGFloat(0), CGFloat(0.25), CGFloat(0.5), CGFloat(0.75), CGFloat(1)] {
-            let vertices = self.vertices(window: window, tab: tab, t: t)
-            let columns = columnCount(forWindowWidth: window.width)
-            lines.append(String(format: "t=%.2f count=%d columns=%d rows=%d", t, vertices.count, columns, rowCount))
-            for (index, vertex) in vertices.enumerated() {
-                lines.append(String(format: "%d x=%.3f y=%.3f u=%.4f v=%.4f", index, vertex.x, vertex.y, vertex.u, vertex.v))
+            let edges = columns(window: window, tab: tab, t: t)
+            let count = max(edges.count - 1, 0)
+            lines.append(String(format: "t=%.2f columns=%d rows=%d", t, count, rowCount))
+            for (index, column) in edges.enumerated() {
+                lines.append(String(
+                    format: "%d u=%.4f x=%.3f top=%.3f bottom=%.3f",
+                    index, column.u, column.x, column.top, column.bottom
+                ))
             }
         }
         return lines.joined(separator: "\n") + "\n"

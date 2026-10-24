@@ -500,13 +500,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if hide.whiteOutside > 0 { reasons.append("white") }
         if GenieAnimator.savesFrames && hide.samplesSaved < 4 { reasons.append("no-render") }
         if hide.partialAlpha == 0 { reasons.append("edge") }
-        // Upside-down digits disagree across most of the interior. A small filter mismatch does not.
-        if hide.t0Samples > 0, hide.t0Mismatch >= 0, hide.t0Mismatch * 2 > hide.t0Samples {
+        // 0 means the traffic lights (or the digits) sit at the same height as the snapshot.
+        if hide.t0Samples > 0, hide.t0Mismatch > 0 {
             reasons.append("t0")
         }
-        if hide.cornerAlpha > 240 { reasons.append("corner") }
+        // A feathered rounded corner is a few counts of alpha. A square corner is opaque.
+        if hide.cornerAlpha > 64 { reasons.append("corner") }
         if hide.shadowAlpha >= 0 && hide.shadowAlpha < 8 { reasons.append("shadow") }
-        if hide.stairJump > 6 { reasons.append("stair") }
+        // A strip holds a flat edge, then jumps. A continuous taper stays under 3.
+        if hide.stairJump > 3 { reasons.append("stair") }
         let hideDropped = GenieMesh.FrameStats.droppedCount(hide.intervalsMs)
         let openDropped = GenieMesh.FrameStats.droppedCount(open.intervalsMs)
         if hideDropped > 0 || openDropped > 0 { reasons.append("dropped") }
