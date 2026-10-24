@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let genieAnimator = GenieAnimator()
     /// Window opacity the in-flight open genie is heading toward. The handoff uses this, not a solid 1.
     private var genieWindowOpacity: CGFloat = 1
-    /// `TOMAT_GENIE_SELFTEST=1` records frames. `TOMAT_GENIE_TIMING=1` records frame gaps only.
+    /// `TOMAT_GENIE_SELFTEST=1` records frames and gaps. `TOMAT_GENIE_TIMING=1` records gaps only.
     /// Either one hides from the left, the center, and the right, opens back out, then quits.
     /// Nil in normal launches.
     private enum GenieSelfTest { case hideThenOpen, quitAfterOpen }
@@ -505,6 +505,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             reasons.append("t0")
         }
         if hide.cornerAlpha > 240 { reasons.append("corner") }
+        if hide.shadowAlpha >= 0 && hide.shadowAlpha < 8 { reasons.append("shadow") }
+        if hide.stairJump > 6 { reasons.append("stair") }
+        let hideDropped = GenieMesh.FrameStats.droppedCount(hide.intervalsMs)
+        let openDropped = GenieMesh.FrameStats.droppedCount(open.intervalsMs)
+        if hideDropped > 0 || openDropped > 0 { reasons.append("dropped") }
         let verdict = reasons.isEmpty ? "ok" : "FAIL " + reasons.joined(separator: ",")
         return "\(hide.line(prefix: name)) \(open.line(prefix: "open")) \(verdict)"
     }

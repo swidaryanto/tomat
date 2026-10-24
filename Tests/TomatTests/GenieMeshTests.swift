@@ -15,20 +15,21 @@ final class GenieMeshTests: XCTestCase {
     func testRestPoseIsTheWindow() {
         let window = CGRect(x: 40, y: 520, width: 480, height: 300)
         let columns = GenieMesh.columnCount(forWindowWidth: window.width)
+        let rows = GenieMesh.rowCount
         let vertices = GenieMesh.vertices(window: window, tab: tab, t: 0)
-        XCTAssertEqual(vertices.count, (columns + 1) * 2)
-        for index in 0...columns {
-            let u = CGFloat(index) / CGFloat(columns)
-            let bottom = vertices[index * 2]
-            let top = vertices[index * 2 + 1]
-            XCTAssertEqual(bottom.x, window.minX + u * window.width, accuracy: 0.001)
-            XCTAssertEqual(top.x, bottom.x, accuracy: 0.001)
-            XCTAssertEqual(bottom.y, window.minY, accuracy: 0.001)
-            XCTAssertEqual(top.y, window.maxY, accuracy: 0.001)
-            XCTAssertEqual(bottom.u, u, accuracy: 0.0001)
-            XCTAssertEqual(top.u, u, accuracy: 0.0001)
-            XCTAssertEqual(bottom.v, 1, accuracy: 0.0001)
-            XCTAssertEqual(top.v, 0, accuracy: 0.0001)
+        XCTAssertGreaterThanOrEqual(rows, 64)
+        XCTAssertGreaterThanOrEqual(columns, 64)
+        XCTAssertEqual(vertices.count, (columns + 1) * (rows + 1))
+        for column in 0...columns {
+            let u = CGFloat(column) / CGFloat(columns)
+            for row in 0...rows {
+                let v = CGFloat(row) / CGFloat(rows)
+                let vertex = vertices[GenieMesh.index(row: row, column: column, columns: columns)]
+                XCTAssertEqual(vertex.x, window.minX + u * window.width, accuracy: 0.001)
+                XCTAssertEqual(vertex.y, window.maxY - v * window.height, accuracy: 0.001)
+                XCTAssertEqual(vertex.u, u, accuracy: 0.0001)
+                XCTAssertEqual(vertex.v, v, accuracy: 0.0001)
+            }
         }
     }
 
@@ -36,12 +37,14 @@ final class GenieMeshTests: XCTestCase {
         let window = CGRect(x: 1300, y: 400, width: 200, height: 250)
         let vertices = GenieMesh.vertices(window: window, tab: tab, t: 0)
         let columns = GenieMesh.columnCount(forWindowWidth: window.width)
-        for index in 0...columns {
-            let u = CGFloat(index) / CGFloat(columns)
-            let bottom = vertices[index * 2]
+        let rows = GenieMesh.rowCount
+        for column in 0...columns {
+            let u = CGFloat(column) / CGFloat(columns)
+            let bottom = vertices[GenieMesh.index(row: rows, column: column, columns: columns)]
+            let top = vertices[GenieMesh.index(row: 0, column: column, columns: columns)]
             XCTAssertEqual(bottom.x, window.minX + u * window.width, accuracy: 0.001)
             XCTAssertEqual(bottom.y, window.minY, accuracy: 0.001)
-            XCTAssertEqual(vertices[index * 2 + 1].y, window.maxY, accuracy: 0.001)
+            XCTAssertEqual(top.y, window.maxY, accuracy: 0.001)
         }
     }
 
@@ -58,20 +61,33 @@ final class GenieMeshTests: XCTestCase {
     }
 
     func testColumnsStayMonotonicAndUpright() {
+        let rows = GenieMesh.rowCount
         for window in windows {
+            let columns = GenieMesh.columnCount(forWindowWidth: window.width)
             for step in 0...20 {
                 let t = CGFloat(step) / 20
                 let vertices = GenieMesh.vertices(window: window, tab: tab, t: t)
-                var previousX = -CGFloat.greatestFiniteMagnitude
-                var index = 0
-                while index + 1 < vertices.count {
-                    let bottom = vertices[index]
-                    let top = vertices[index + 1]
-                    XCTAssertGreaterThanOrEqual(top.y, bottom.y - 0.001, "t \(t) \(window)")
-                    XCTAssertGreaterThanOrEqual(bottom.x, previousX - 0.001, "t \(t) \(window)")
-                    previousX = bottom.x
-                    XCTAssertEqual(top.x, bottom.x, accuracy: 0.001)
-                    index += 2
+                XCTAssertEqual(vertices.count, (columns + 1) * (rows + 1))
+                for column in 0...columns {
+                    var previousY = CGFloat.greatestFiniteMagnitude
+                    var sharedX: CGFloat?
+                    for row in 0...rows {
+                        let vertex = vertices[GenieMesh.index(row: row, column: column, columns: columns)]
+                        if let sharedX {
+                            XCTAssertEqual(vertex.x, sharedX, accuracy: 0.001, "t \(t) \(window)")
+                        }
+                        sharedX = vertex.x
+                        XCTAssertLessThanOrEqual(vertex.y, previousY + 0.001, "t \(t) \(window)")
+                        previousY = vertex.y
+                    }
+                }
+                for row in 0...rows {
+                    var previousX = -CGFloat.greatestFiniteMagnitude
+                    for column in 0...columns {
+                        let vertex = vertices[GenieMesh.index(row: row, column: column, columns: columns)]
+                        XCTAssertGreaterThanOrEqual(vertex.x, previousX - 0.001, "t \(t) \(window)")
+                        previousX = vertex.x
+                    }
                 }
             }
         }
@@ -80,37 +96,44 @@ final class GenieMeshTests: XCTestCase {
     func testRightSideBendsEarly() {
         let window = CGRect(x: 40, y: 520, width: 480, height: 300)
         let columns = GenieMesh.columnCount(forWindowWidth: window.width)
+        let rows = GenieMesh.rowCount
         // t ≈ 0.05: the right edge has started toward the tab. The left edge is still the window.
         let early = GenieMesh.vertices(window: window, tab: tab, t: 0.05)
-        let earlyRightTop = early[columns * 2 + 1]
-        let earlyRightBottom = early[columns * 2]
-        XCTAssertEqual(early[1].y - early[0].y, window.height, accuracy: 1)
-        XCTAssertEqual(early[0].x, window.minX, accuracy: 1)
+        let earlyLeftTop = early[GenieMesh.index(row: 0, column: 0, columns: columns)]
+        let earlyLeftBottom = early[GenieMesh.index(row: rows, column: 0, columns: columns)]
+        let earlyRightTop = early[GenieMesh.index(row: 0, column: columns, columns: columns)]
+        let earlyRightBottom = early[GenieMesh.index(row: rows, column: columns, columns: columns)]
+        XCTAssertEqual(earlyLeftTop.y - earlyLeftBottom.y, window.height, accuracy: 1)
+        XCTAssertEqual(earlyLeftBottom.x, window.minX, accuracy: 1)
         XCTAssertLessThan(earlyRightTop.y - earlyRightBottom.y, window.height * 0.85)
         XCTAssertGreaterThan(earlyRightBottom.x, window.maxX + 20)
 
         let vertices = GenieMesh.vertices(window: window, tab: tab, t: 0.25)
-        let leftHeight = vertices[1].y - vertices[0].y
-        let rightTop = vertices[columns * 2 + 1]
-        let rightBottom = vertices[columns * 2]
-        XCTAssertEqual(leftHeight, window.height, accuracy: 1)
+        let leftTop = vertices[GenieMesh.index(row: 0, column: 0, columns: columns)]
+        let leftBottom = vertices[GenieMesh.index(row: rows, column: 0, columns: columns)]
+        let rightTop = vertices[GenieMesh.index(row: 0, column: columns, columns: columns)]
+        let rightBottom = vertices[GenieMesh.index(row: rows, column: columns, columns: columns)]
+        XCTAssertEqual(leftTop.y - leftBottom.y, window.height, accuracy: 1)
         XCTAssertLessThan(rightTop.y - rightBottom.y, window.height * 0.75)
         XCTAssertGreaterThan(rightBottom.x, window.maxX + 20)
 
         // Halfway: the right side is bowed, and the body has not yet jumped into the tab.
         let mid = GenieMesh.vertices(window: window, tab: tab, t: 0.5)
-        let midRightTop = mid[columns * 2 + 1]
-        let midRightBottom = mid[columns * 2]
+        let midLeft = mid[GenieMesh.index(row: rows, column: 0, columns: columns)]
+        let midRightTop = mid[GenieMesh.index(row: 0, column: columns, columns: columns)]
+        let midRightBottom = mid[GenieMesh.index(row: rows, column: columns, columns: columns)]
         XCTAssertLessThan(midRightTop.y - midRightBottom.y, window.height * 0.75)
         XCTAssertGreaterThan(midRightBottom.x, window.maxX + 20)
         XCTAssertLessThan(midRightBottom.x, tab.minX - 20)
-        XCTAssertLessThan(mid[0].x, window.minX + window.width * 0.25)
+        XCTAssertLessThan(midLeft.x, window.minX + window.width * 0.25)
         // Not a point yet, and the body has not moved. t = 0.75 must look different.
         XCTAssertGreaterThan(rightTop.y - rightBottom.y, window.height * 0.2)
-        XCTAssertEqual(vertices[0].x, window.minX, accuracy: 1)
+        XCTAssertEqual(leftBottom.x, window.minX, accuracy: 1)
         let late = GenieMesh.vertices(window: window, tab: tab, t: 0.75)
-        XCTAssertGreaterThan(late[0].x, window.minX + 40)
-        XCTAssertGreaterThan(late[1].y - late[0].y, window.height * 0.5)
+        let lateBottom = late[GenieMesh.index(row: rows, column: 0, columns: columns)]
+        let lateTop = late[GenieMesh.index(row: 0, column: 0, columns: columns)]
+        XCTAssertGreaterThan(lateBottom.x, window.minX + 40)
+        XCTAssertGreaterThan(lateTop.y - lateBottom.y, window.height * 0.5)
     }
 
     func testMeanXMovesTowardTheTab() {
@@ -157,13 +180,9 @@ final class GenieMeshTests: XCTestCase {
     private func meanX(_ window: CGRect, _ t: CGFloat) -> CGFloat {
         let vertices = GenieMesh.vertices(window: window, tab: tab, t: t)
         var sum = CGFloat(0)
-        var count = CGFloat(0)
-        var index = 0
-        while index < vertices.count {
-            sum += vertices[index].x
-            count += 1
-            index += 2
+        for vertex in vertices {
+            sum += vertex.x
         }
-        return sum / count
+        return sum / CGFloat(vertices.count)
     }
 }

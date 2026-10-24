@@ -1,7 +1,7 @@
 import CoreGraphics
 
-/// One corner of the genie triangle strip. `u` runs left to right across the window image.
-/// `v` is 0 at the top of that image and 1 at the bottom. The shader flips it on sample.
+/// One shared grid point. `u` runs left to right across the window image.
+/// `v` is 0 at the top of that image and 1 at the bottom. The shader samples `v` directly.
 struct GenieVertex: Equatable {
     var x: CGFloat
     var y: CGFloat
@@ -9,59 +9,102 @@ struct GenieVertex: Equatable {
     var v: CGFloat
 }
 
-/// Pure genie mesh. Screen space, y up. The tab sits to the right of the window: `nearX` is the
-/// window's right edge and the slide moves columns toward `tab.minX`.
+/// Points of transparent padding around the window so its shadow and the antialiased corner
+/// live in the texture. The mesh covers this rect, which is why the shadow warps with the window.
+enum GenieChrome {
+    static let padLeft: CGFloat = 56
+    static let padRight: CGFloat = 56
+    static let padTop: CGFloat = 40
+    static let padBottom: CGFloat = 72
+    /// Gaussian blur of the shadow, in points.
+    static let shadowBlur: CGFloat = 22
+    /// How far the shadow sits below the window, in points (y up).
+    static let shadowDrop: CGFloat = 12
+    static let shadowAlpha: CGFloat = 0.30
+
+    static func padded(_ rect: CGRect) -> CGRect {
+        CGRect(
+            x: rect.minX - padLeft,
+            y: rect.minY - padBottom,
+            width: rect.width + padLeft + padRight,
+            height: rect.height + padTop + padBottom
+        )
+    }
+}
+
+/// Pure genie mesh. Screen space, y up. The tab sits to the right of the window.
+/// Vertices are a grid, row-major: row 0 is the top (`v` = 0), the last row is the bottom.
+/// Adjacent cells share the corner vertices, so a diagonal in the texture stays continuous.
 enum GenieMesh {
+    /// Rows of the grid. Enough that a curve is a polyline of small segments, not a stack of strips.
+    static let rowCount = 64
+
     /// 64 columns, or 128 when the window is wider than 800pt.
     static func columnCount(forWindowWidth width: CGFloat) -> Int {
         width > 800 ? 128 : 64
     }
 
-    /// Triangle strip, bottom vertex then top vertex at each column edge. Shared vertices, so
-    /// `columns` quads are `(columns + 1) * 2` vertices.
+    static func index(row: Int, column: Int, columns: Int) -> Int {
+        row * (columns + 1) + column
+    }
+
+    /// `(columns + 1) * (rowCount + 1)` shared vertices. `columns` quads across, `rowCount` down.
     static func vertices(window: CGRect, tab: CGRect, t: CGFloat, columns: Int? = nil) -> [GenieVertex] {
         let count = max(columns ?? columnCount(forWindowWidth: window.width), 1)
+        let rows = rowCount
         let n = CGFloat(count)
         let progress = clamp(t, 0, 1)
+        var columnX = [CGFloat](repeating: 0, count: count + 1)
+        var columnTop = [CGFloat](repeating: 0, count: count + 1)
+        var columnBottom = [CGFloat](repeating: 0, count: count + 1)
         if progress <= 0 {
-            return flat(rect: window, columns: count)
-        }
-
-        // Same two phases as the dock genie. The bend eases out over t = 0...0.45 and starts
-        // at the right edge (the far edge lags by up to 0.10). The slide eases in over a window
-        // inside t = 0.3...1, and columns nearer the tab start and finish it sooner. The curve
-        // is not gated on x, so the right side bows toward the tab before the body moves.
-        var edges: [(x: CGFloat, top: CGFloat, bottom: CGFloat, u: CGFloat)] = []
-        edges.reserveCapacity(count + 1)
-        for index in 0...count {
-            let u = CGFloat(index) / n
-            let sample = edge(u: u, t: progress, window: window, tab: tab)
-            edges.append((sample.x, sample.top, sample.bottom, u))
-        }
-        // A column that jumps backward folds the strip into a white shard. Keep x monotonic.
-        for index in 1..<edges.count where edges[index].x < edges[index - 1].x {
-            edges[index].x = edges[index - 1].x
+            for index in 0...count {
+                let u = CGFloat(index) / n
+                columnX[index] = window.minX + u * window.width
+                columnTop[index] = window.maxY
+                columnBottom[index] = window.minY
+            }
+        } else {
+            // Bend eases out over t = 0...0.45 from the right edge. Slide eases in over t = 0.3...1.
+            for index in 0...count {
+                let u = CGFloat(index) / n
+                let sample = edge(u: u, t: progress, window: window, tab: tab)
+                columnX[index] = sample.x
+                columnTop[index] = sample.top
+                columnBottom[index] = sample.bottom
+            }
+            // A column that jumps backward folds the mesh into a white shard. Keep x monotonic.
+            for index in 1...count where columnX[index] < columnX[index - 1] {
+                columnX[index] = columnX[index - 1]
+            }
         }
 
         var result: [GenieVertex] = []
-        result.reserveCapacity(edges.count * 2)
-        for edge in edges {
-            result.append(GenieVertex(x: edge.x, y: edge.bottom, u: edge.u, v: 1))
-            result.append(GenieVertex(x: edge.x, y: edge.top, u: edge.u, v: 0))
+        result.reserveCapacity((count + 1) * (rows + 1))
+        for row in 0...rows {
+            let v = CGFloat(row) / CGFloat(rows)
+            for column in 0...count {
+                let u = CGFloat(column) / n
+                let top = columnTop[column]
+                let bottom = columnBottom[column]
+                let y = top + (bottom - top) * v
+                result.append(GenieVertex(x: columnX[column], y: y, u: u, v: v))
+            }
         }
         return result
     }
 
     /// CPU positions for one window, so a sheared PNG can be checked against the mesh.
-    /// Each column is two vertices that share `x`: bottom (`v` = 1) then top (`v` = 0).
+    /// Row-major. A column is `rowCount + 1` vertices that share `x`. `v` = 0 is the top row.
     static func dump(window: CGRect, tab: CGRect) -> String {
         var lines: [String] = []
         lines.append(String(format: "window %.2f %.2f %.2f %.2f", window.minX, window.minY, window.width, window.height))
         lines.append(String(format: "tab %.2f %.2f %.2f %.2f", tab.minX, tab.minY, tab.width, tab.height))
-        lines.append("columns share x; u left to right; v 0 is the top")
+        lines.append("grid row-major; columns share x; u left to right; v 0 is the top")
         for t in [CGFloat(0), CGFloat(0.25), CGFloat(0.5), CGFloat(0.75), CGFloat(1)] {
             let vertices = self.vertices(window: window, tab: tab, t: t)
-            lines.append(String(format: "t=%.2f count=%d", t, vertices.count))
+            let columns = columnCount(forWindowWidth: window.width)
+            lines.append(String(format: "t=%.2f count=%d columns=%d rows=%d", t, vertices.count, columns, rowCount))
             for (index, vertex) in vertices.enumerated() {
                 lines.append(String(format: "%d x=%.3f y=%.3f u=%.4f v=%.4f", index, vertex.x, vertex.y, vertex.u, vertex.v))
             }
@@ -95,19 +138,6 @@ enum GenieMesh {
         private static func clampDouble(_ value: Double, _ low: Double, _ high: Double) -> Double {
             min(high, max(low, value))
         }
-    }
-
-    private static func flat(rect: CGRect, columns: Int) -> [GenieVertex] {
-        let n = CGFloat(columns)
-        var result: [GenieVertex] = []
-        result.reserveCapacity((columns + 1) * 2)
-        for index in 0...columns {
-            let u = CGFloat(index) / n
-            let x = rect.minX + u * rect.width
-            result.append(GenieVertex(x: x, y: rect.minY, u: u, v: 1))
-            result.append(GenieVertex(x: x, y: rect.maxY, u: u, v: 0))
-        }
-        return result
     }
 
     /// One column edge. `u` is 0 at the far (left) edge and 1 next to the tab.

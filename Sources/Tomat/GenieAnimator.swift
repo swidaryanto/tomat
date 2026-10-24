@@ -18,6 +18,10 @@ struct GenieRunStats {
     var t0FlippedMismatch: Int = -1
     /// Alpha at the window's top-left corner in the t = 0 render. -1 when not measured.
     var cornerAlpha: Int = -1
+    /// Shadow alpha under the window at t = 0. -1 when not measured.
+    var shadowAlpha: Int = -1
+    /// Max one-pixel step of the t = 0.50 contour. -1 when not measured.
+    var stairJump: Int = -1
     var finished: Bool = false
     /// Why a run never drew. Empty when the clock actually ticked.
     var reason: String = ""
@@ -39,7 +43,9 @@ struct GenieRunStats {
         let edge = partialAlpha >= 0 ? " edge=\(partialAlpha)" : ""
         let t0 = t0Mismatch >= 0 ? " t0=\(t0Mismatch)/\(t0Samples) flip=\(t0FlippedMismatch)" : ""
         let corner = cornerAlpha >= 0 ? " corner=\(cornerAlpha)" : ""
-        return "\(prefix) frames=\(ticks) p50=\(p50Text) p99=\(p99Text) max=\(maxText) dropped=\(dropped) \(gap) white=\(whiteOutside) samples=\(samplesSaved)\(edge)\(t0)\(corner) \(state)\(why)"
+        let shadow = shadowAlpha >= 0 ? " shadow=\(shadowAlpha)" : ""
+        let stair = stairJump >= 0 ? " stair=\(stairJump)" : ""
+        return "\(prefix) frames=\(ticks) p50=\(p50Text) p99=\(p99Text) max=\(maxText) dropped=\(dropped) \(gap) white=\(whiteOutside) samples=\(samplesSaved)\(edge)\(t0)\(corner)\(shadow)\(stair) \(state)\(why)"
     }
 }
 
@@ -66,7 +72,10 @@ final class GenieAnimator: NSObject {
     private var surface: NSView?
     /// The display link has invoked us, so the backup timer must not also advance the pose.
     private var sawLink = false
+    /// Padded rect the mesh covers, including the shadow.
     private var windowRect = CGRect.zero
+    /// The real window, without the shadow padding. Corner and shadow checks use this.
+    private var contentRect = CGRect.zero
     private var tabRect = CGRect.zero
     private var overlayPointSize = CGSize.zero
     private var windowOpacity: CGFloat = 1
@@ -95,10 +104,10 @@ final class GenieAnimator: NSObject {
         return env["TOMAT_GENIE_SELFTEST"] == "1" || env["TOMAT_GENIE_TIMING"] == "1"
     }
 
-    /// Frame dumps. Off in timing mode, so the readback cannot sit inside the display-link gaps.
+    /// Frame dumps whenever the self-test is on, including a timing run.
+    /// The readback runs after the clock stops, so it is not one of the measured gaps.
     static var savesFrames: Bool {
-        let env = ProcessInfo.processInfo.environment
-        return env["TOMAT_GENIE_TIMING"] != "1" && env["TOMAT_GENIE_SELFTEST"] == "1"
+        ProcessInfo.processInfo.environment["TOMAT_GENIE_SELFTEST"] == "1"
     }
 
     /// Snapshot, hide the real window, and funnel the snapshot into `tab`.
@@ -218,7 +227,8 @@ final class GenieAnimator: NSObject {
         completion: @escaping () -> Void
     ) {
         runStats = GenieRunStats()
-        let frame = Self.overlayFrame(window: window.frame, tab: tab)
+        let screen = window.screen ?? NSScreen.main
+        let frame = Self.overlayFrame(window: window.frame, tab: tab, screen: screen)
         guard frame.width > 1, frame.height > 1, window.frame.width > 1, window.frame.height > 1 else {
             giveUp(reason: "frame", window: window, hiding: hiding, completion: completion)
             return
@@ -246,7 +256,67 @@ final class GenieAnimator: NSObject {
             return
         }
         snapshot = image
+        guard let host = ensureOverlay(frame: frame), let metal = metalLayer else {
+            giveUp(reason: "frame", window: window, hiding: hiding, completion: completion)
+            return
+        }
 
+        self.hiding = hiding
+        self.crossfading = reduceMotion
+        self.contentRect = Self.local(window.frame, overlay: frame)
+        self.windowRect = GenieChrome.padded(contentRect)
+        self.tabRect = Self.local(tab, overlay: frame)
+        self.overlayPointSize = frame.size
+        self.windowOpacity = min(CGFloat(1), max(CGFloat(0), windowOpacity))
+        self.tabOpacity = min(CGFloat(1), max(CGFloat(0), tabOpacity))
+        self.onFinish = completion
+        self.running = true
+        self.pose = hiding ? CGFloat(0) : CGFloat(1)
+        self.poseStart = pose
+        self.poseEnd = hiding ? CGFloat(1) : CGFloat(0)
+        let full: CFTimeInterval = reduceMotion ? Self.crossfade : (hiding ? Self.hideDuration : Self.showDuration)
+        runDuration = Self.seconds(full)
+
+        // On screen before the first drawable. Frame 0 is flushed before the real window goes away.
+        // A new screen size fills the drawable pool here, so that cost is not a measured gap.
+        overlay?.alphaValue = CGFloat(1)
+        overlay?.orderFrontRegardless()
+        host.layoutSubtreeIfNeeded()
+        renderer.configure(metal, pointSize: frame.size)
+        if renderer.needsWarm(pointSize: frame.size) {
+            let blank = GenieMesh.vertices(window: windowRect, tab: tabRect, t: 0, columns: 1)
+            renderer.warm(blank, on: metal, pointSize: frame.size)
+            CATransaction.flush()
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        drawPose(sync: true)
+        CATransaction.commit()
+        CATransaction.flush()
+        let overlayShown = CACurrentMediaTime()
+        window.alphaValue = CGFloat(0)
+        window.orderOut(nil)
+        let windowHidden = CACurrentMediaTime()
+        runStats.handoffGapMs = (overlayShown - windowHidden) * 1000
+
+        startedAt = nil
+        previousStamp = nil
+        startClock(on: host, screen: overlay?.screen ?? screen)
+        if hiding { lastHidePlayed = true }
+    }
+
+    /// One metal window per screen size. Rebuilding it per position allocates a drawable
+    /// and `nextDrawable` then blocks the main thread for a few hundred milliseconds.
+    private func ensureOverlay(frame: NSRect) -> NSView? {
+        if let overlay, let surface, let metalLayer, overlay.frame.size == frame.size {
+            if overlay.frame != frame {
+                overlay.setFrame(frame, display: false)
+            }
+            surface.frame = NSRect(origin: .zero, size: frame.size)
+            metalLayer.frame = surface.bounds
+            return surface
+        }
+        overlay?.orderOut(nil)
         let panel = NSWindow(
             contentRect: frame,
             styleMask: [.borderless],
@@ -264,7 +334,6 @@ final class GenieAnimator: NSObject {
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.setFrame(frame, display: false)
-
         let host = NSView(frame: NSRect(origin: .zero, size: frame.size))
         host.wantsLayer = true
         let metal = CAMetalLayer()
@@ -274,45 +343,11 @@ final class GenieAnimator: NSObject {
         metal.isOpaque = false
         metal.backgroundColor = nil
         metal.frame = host.bounds
-
-        self.hiding = hiding
-        self.crossfading = reduceMotion
-        self.windowRect = Self.local(window.frame, overlay: frame)
-        self.tabRect = Self.local(tab, overlay: frame)
-        self.overlayPointSize = frame.size
-        self.windowOpacity = min(CGFloat(1), max(CGFloat(0), windowOpacity))
-        self.tabOpacity = min(CGFloat(1), max(CGFloat(0), tabOpacity))
-        self.metalLayer = metal
         self.overlay = panel
+        self.metalLayer = metal
         self.surface = host
-        self.onFinish = completion
-        self.running = true
-        self.pose = hiding ? CGFloat(0) : CGFloat(1)
-        self.poseStart = pose
-        self.poseEnd = hiding ? CGFloat(1) : CGFloat(0)
-        let full: CFTimeInterval = reduceMotion ? Self.crossfade : (hiding ? Self.hideDuration : Self.showDuration)
-        runDuration = Self.seconds(full)
-
-        // The layer has to be in an on-screen window before it will vend a drawable.
-        // Frame 0 is flushed before the real window goes away.
-        panel.orderFrontRegardless()
-        host.layoutSubtreeIfNeeded()
-        renderer.configure(metal, pointSize: frame.size)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        drawPose(sync: true)
-        CATransaction.commit()
-        CATransaction.flush()
-        let overlayShown = CACurrentMediaTime()
-        window.alphaValue = CGFloat(0)
-        window.orderOut(nil)
-        let windowHidden = CACurrentMediaTime()
-        runStats.handoffGapMs = (overlayShown - windowHidden) * 1000
-
-        startedAt = nil
-        previousStamp = nil
-        startClock(on: host, screen: panel.screen ?? window.screen ?? NSScreen.main)
-        if hiding { lastHidePlayed = true }
+        renderer?.invalidateWarm()
+        return host
     }
 
     /// Display link from the on-screen host, plus a 60Hz timer so a silent link still draws.
@@ -461,36 +496,41 @@ final class GenieAnimator: NSObject {
                 let amount = Self.tipFade(mark.0)
                 alpha = windowOpacity * amount + tabOpacity * (CGFloat(1) - amount)
             }
-            let corner: CGRect? = mark.0 <= 0 ? windowRect : nil
+            let corner: CGRect? = mark.0 <= 0 ? contentRect : nil
             guard let rendered = renderer.renderOffscreen(mesh, pointSize: overlayPointSize, opacity: alpha, corner: corner) else { continue }
             runStats.whiteOutside += rendered.whiteOutside
             if abs(mark.0 - CGFloat(0.5)) < CGFloat(0.001) {
                 runStats.partialAlpha = rendered.partialAlpha
+                runStats.stairJump = rendered.stairJump
             }
             if mark.0 <= 0 {
                 runStats.cornerAlpha = rendered.cornerAlpha
+                runStats.shadowAlpha = rendered.shadowAlpha
                 if let shot {
                     writePNG(shot, name: "\(name)-snapshot.png")
                     let match = GenieRenderer.interiorMismatch(
                         snapshot: shot,
                         rendered: rendered.image,
-                        window: windowRect,
+                        window: contentRect,
                         overlay: overlayPointSize
                     )
                     runStats.t0Samples = match.samples
                     runStats.t0Mismatch = match.upright
                     runStats.t0FlippedMismatch = match.flipped
-                    Self.noteSelfTest("\(name) t0 samples=\(match.samples) upright=\(match.upright) flipped=\(match.flipped) corner=\(rendered.cornerAlpha)\n")
+                    Self.noteSelfTest("\(name) t0 samples=\(match.samples) upright=\(match.upright) flipped=\(match.flipped) corner=\(rendered.cornerAlpha) shadow=\(rendered.shadowAlpha)\n")
                 }
             }
             writePNG(rendered.image, name: "\(name)-\(mark.1).png")
+            if mark.1 != "t00", let crop = rendered.crop {
+                writePNG(crop, name: "\(name)-\(mark.1)-crop.png")
+            }
             runStats.samplesSaved += 1
         }
         if runStats.partialAlpha >= 0 {
-            Self.noteSelfTest("\(name) edge=\(runStats.partialAlpha)\n")
+            Self.noteSelfTest("\(name) edge=\(runStats.partialAlpha) stair=\(runStats.stairJump)\n")
         }
         if name == "left" {
-            let extra = "t0 upright=\(runStats.t0Mismatch) flipped=\(runStats.t0FlippedMismatch) samples=\(runStats.t0Samples)\ncorner=\(runStats.cornerAlpha)\nedge=\(runStats.partialAlpha)\n"
+            let extra = "t0 upright=\(runStats.t0Mismatch) flipped=\(runStats.t0FlippedMismatch) samples=\(runStats.t0Samples)\ncorner=\(runStats.cornerAlpha)\nshadow=\(runStats.shadowAlpha)\nedge=\(runStats.partialAlpha)\nstair=\(runStats.stairJump)\n"
             if let data = extra.data(using: .utf8) {
                 let url = Self.dumpDirectory.appendingPathComponent("mesh.txt")
                 if let handle = try? FileHandle(forWritingTo: url) {
@@ -523,10 +563,6 @@ final class GenieAnimator: NSObject {
 
     private func removeOverlay() {
         overlay?.orderOut(nil)
-        overlay?.contentView?.layer = nil
-        overlay = nil
-        metalLayer = nil
-        surface = nil
         snapshot = nil
     }
 
@@ -542,8 +578,15 @@ final class GenieAnimator: NSObject {
         ProcessInfo.processInfo.environment["TOMAT_GENIE_SLOW"] == "1" ? base * 5 : base
     }
 
-    private static func overlayFrame(window: NSRect, tab: NSRect) -> NSRect {
-        window.union(tab).insetBy(dx: CGFloat(-4), dy: CGFloat(-4))
+    /// Stable for every position on a screen, so the metal drawable is not resized mid-test.
+    private static func overlayFrame(window: NSRect, tab: NSRect, screen: NSScreen?) -> NSRect {
+        guard let screen else {
+            return window.union(tab).insetBy(dx: CGFloat(-4), dy: CGFloat(-4))
+        }
+        var frame = screen.frame
+        if !frame.intersects(window) { frame = frame.union(window) }
+        if !frame.intersects(tab) { frame = frame.union(tab) }
+        return frame
     }
 
     /// Screen points (origin bottom-left) into the overlay, which is not flipped.
