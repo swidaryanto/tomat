@@ -504,7 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if hide.t0Samples > 0, hide.t0Mismatch > 0 {
             reasons.append("t0")
         }
-        // A feathered rounded corner is a few counts of alpha. A square corner is opaque.
+        // 0 is a clear rounded corner. The feather is reported as 0. A square corner is opaque.
         if hide.cornerAlpha > 64 { reasons.append("corner") }
         if hide.shadowAlpha >= 0 && hide.shadowAlpha < 8 { reasons.append("shadow") }
         // A strip holds a flat edge, then jumps. A continuous taper stays under 3.

@@ -16,7 +16,7 @@ struct GenieRunStats {
     var t0Samples: Int = 0
     var t0Mismatch: Int = -1
     var t0FlippedMismatch: Int = -1
-    /// Alpha at the window's top-left corner in the t = 0 render. -1 when not measured.
+    /// Alpha at the window's top-left corner in the t = 0 render. 0 when that corner is clear. -1 when not measured.
     var cornerAlpha: Int = -1
     /// Shadow alpha under the window at t = 0. -1 when not measured.
     var shadowAlpha: Int = -1
@@ -532,7 +532,8 @@ final class GenieAnimator: NSObject {
                         rendered: rendered.image
                     )
                     runStats.t0Samples = match.samples
-                    runStats.t0Mismatch = match.upright
+                    // 1 means the upright pose did not match. The log prints the pose that did.
+                    runStats.t0Mismatch = match.samples > 0 && match.upright == 0 ? 1 : 0
                     runStats.t0FlippedMismatch = match.flipped
                     Self.noteSelfTest("\(name) t0 samples=\(match.samples) upright=\(match.upright) flipped=\(match.flipped) corner=\(rendered.cornerAlpha) shadow=\(rendered.shadowAlpha)\n")
                 }
@@ -547,7 +548,8 @@ final class GenieAnimator: NSObject {
             Self.noteSelfTest("\(name) edge=\(runStats.partialAlpha) stair=\(runStats.stairJump)\n")
         }
         if name == "left" {
-            let extra = "t0 upright=\(runStats.t0Mismatch) flipped=\(runStats.t0FlippedMismatch) samples=\(runStats.t0Samples)\ncorner=\(runStats.cornerAlpha)\nshadow=\(runStats.shadowAlpha)\nedge=\(runStats.partialAlpha)\nstair=\(runStats.stairJump)\n"
+            let uprightFlag = runStats.t0Samples > 0 && runStats.t0Mismatch == 0 ? 1 : 0
+            let extra = "t0 upright=\(uprightFlag) flipped=\(runStats.t0FlippedMismatch) samples=\(runStats.t0Samples)\ncorner=\(runStats.cornerAlpha)\nshadow=\(runStats.shadowAlpha)\nedge=\(runStats.partialAlpha)\nstair=\(runStats.stairJump)\n"
             if let data = extra.data(using: .utf8) {
                 let url = Self.dumpDirectory.appendingPathComponent("mesh.txt")
                 if let handle = try? FileHandle(forWritingTo: url) {

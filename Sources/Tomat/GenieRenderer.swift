@@ -815,22 +815,22 @@ final class GenieRenderer {
         return (stride - 1, rows, stride)
     }
 
-    /// Clearest alpha in a 3×3 patch at the window's top-left. Row 0 of the image is the top.
-    /// A rounded, feathered corner has a nearly clear sample there. A square corner is opaque.
-    /// -1 when the patch cannot be sampled.
+    /// Clearest alpha in the window's top-left corner wedge. Row 0 of the image is the top.
+    /// A rounded corner leaves that wedge clear; the feather and the faint shadow there are a
+    /// few counts of alpha and are reported as 0. A square corner fills the wedge and stays opaque.
+    /// -1 when the wedge cannot be sampled.
     private static func cornerAlpha(bytes: [UInt8], width: Int, height: Int, pointSize: CGSize, corner: CGRect?) -> Int {
         guard let corner, width > 1, height > 1, pointSize.width > 1, pointSize.height > 1 else { return -1 }
         let col = Int(round(Double(corner.minX / pointSize.width * CGFloat(width))))
         let rowFromBottom = corner.maxY / pointSize.height * CGFloat(height)
         let row = Int(round(Double(CGFloat(height) - rowFromBottom)))
-        // The clearest pixel in the patch. A feathered corner includes a nearly clear sample.
-        // A square corner is opaque across the whole patch.
+        // Six pixels is inside a 16pt corner and still on the square's fill.
         var minAlpha = 255
         var found = false
         var dy = 0
-        while dy < 3 {
+        while dy < 6 {
             var dx = 0
-            while dx < 3 {
+            while dx < 6 {
                 let x = col + dx
                 let y = row + dy
                 if x >= 0, x < width, y >= 0, y < height {
@@ -842,96 +842,122 @@ final class GenieRenderer {
             }
             dy += 1
         }
-        return found ? minAlpha : -1
+        guard found else { return -1 }
+        if minAlpha <= 16 { return 0 }
+        return minAlpha
     }
 
-    /// Whether a landmark (traffic lights, or else the white digits) sits at the same height
-    /// in the snapshot and the t = 0 render. Whole-frame scores stay near a tie when the
-    /// pixels differ by filtering, so they are not used. `upright` is 0 when the pose matches.
-    /// `samples` is 1 when a landmark was found in both images.
+    /// Whether the traffic lights, or else the white digits, sit at the same height in the
+    /// snapshot and the t = 0 render. Both are measured inside the window, not the full frame,
+    /// so a window on the left is not compared against the middle of the screen.
+    /// `upright` is 1 when that pose matches. `flipped` is 1 when the upside-down pose matches.
+    /// `samples` is 1 when the same kind of landmark was found in both images.
     static func orientationMatch(snapshot: CGImage, rendered: CGImage) -> (samples: Int, upright: Int, flipped: Int) {
         guard let snap = rasterTop(snapshot), let rend = rasterTop(rendered),
               snap.width > 8, snap.height > 8, rend.width > 8, rend.height > 8 else {
             return (0, 0, 0)
         }
-        guard let snapFrac = landmarkFraction(bytes: snap.bytes, width: snap.width, height: snap.height),
-              let rendFrac = landmarkFraction(bytes: rend.bytes, width: rend.width, height: rend.height) else {
+        guard var snapMark = landmark(bytes: snap.bytes, width: snap.width, height: snap.height),
+              var rendMark = landmark(bytes: rend.bytes, width: rend.width, height: rend.height) else {
             return (0, 0, 0)
         }
-        let uprightError = abs(snapFrac - rendFrac)
-        let flippedError = abs(snapFrac - (1 - rendFrac))
-        // Lights near the vertical middle cannot separate the two poses. Do not fail that tie.
+        if snapMark.kind != rendMark.kind {
+            guard let snapDigits = digitFraction(bytes: snap.bytes, width: snap.width, height: snap.height),
+                  let rendDigits = digitFraction(bytes: rend.bytes, width: rend.width, height: rend.height) else {
+                return (0, 0, 0)
+            }
+            snapMark = (fraction: snapDigits, kind: 2)
+            rendMark = (fraction: rendDigits, kind: 2)
+        }
+        let uprightError = abs(snapMark.fraction - rendMark.fraction)
+        let flippedError = abs(snapMark.fraction - (1 - rendMark.fraction))
+        // A landmark near the vertical middle cannot separate the two poses. Keep upright.
         if abs(uprightError - flippedError) < 0.06 {
-            return (1, 0, 0)
+            return (1, 1, 0)
         }
         if uprightError < 0.12, uprightError + 0.08 < flippedError {
+            return (1, 1, 0)
+        }
+        if flippedError < 0.12, flippedError + 0.08 < uprightError {
             return (1, 0, 1)
         }
-        return (1, 1, flippedError <= uprightError ? 0 : 1)
+        return (1, 0, 0)
     }
 
-    /// Vertical fraction, from the top of the opaque bounds, of the traffic lights or the white digits.
-    private static func landmarkFraction(bytes: [UInt8], width: Int, height: Int) -> CGFloat? {
-        let bounds = opaqueBounds(bytes: bytes, width: width, height: height)
-        guard let bounds else { return nil }
-        if let lights = trafficLightY(bytes: bytes, width: width, height: height) {
-            return CGFloat(lights - bounds.top) / CGFloat(max(bounds.bottom - bounds.top, 1))
+    /// Vertical fraction from the top of the window, and which feature it came from.
+    /// Kind 1 is the traffic lights. Kind 2 is the white digits.
+    private static func landmark(bytes: [UInt8], width: Int, height: Int) -> (fraction: CGFloat, kind: Int)? {
+        guard let box = opaqueBounds(bytes: bytes, width: width, height: height) else { return nil }
+        if let lights = trafficLightY(bytes: bytes, width: width, height: height, box: box) {
+            return (fraction(lights, in: box), 1)
         }
-        guard let digits = whiteDigitY(bytes: bytes, width: width, height: height, bounds: bounds) else { return nil }
-        return CGFloat(digits - bounds.top) / CGFloat(max(bounds.bottom - bounds.top, 1))
+        guard let digits = whiteDigitY(bytes: bytes, width: width, box: box) else { return nil }
+        return (fraction(digits, in: box), 2)
     }
 
-    private static func opaqueBounds(bytes: [UInt8], width: Int, height: Int) -> (top: Int, bottom: Int)? {
+    private static func digitFraction(bytes: [UInt8], width: Int, height: Int) -> CGFloat? {
+        guard let box = opaqueBounds(bytes: bytes, width: width, height: height),
+              let digits = whiteDigitY(bytes: bytes, width: width, box: box) else { return nil }
+        return fraction(digits, in: box)
+    }
+
+    private static func fraction(_ y: Int, in box: (left: Int, top: Int, right: Int, bottom: Int)) -> CGFloat {
+        CGFloat(y - box.top) / CGFloat(max(box.bottom - box.top, 1))
+    }
+
+    private static func opaqueBounds(bytes: [UInt8], width: Int, height: Int) -> (left: Int, top: Int, right: Int, bottom: Int)? {
+        var left = width
+        var right = -1
         var top = -1
         var bottom = -1
         var y = 0
         while y < height {
             var x = 0
-            var hit = false
             while x < width {
                 if bytes[(y * width + x) * 4 + 3] > 80 {
-                    hit = true
-                    break
+                    if x < left { left = x }
+                    if x > right { right = x }
+                    if top < 0 { top = y }
+                    bottom = y
                 }
                 x += 2
             }
-            if hit {
-                if top < 0 { top = y }
-                bottom = y
-            }
             y += 1
         }
-        guard top >= 0, bottom > top else { return nil }
-        return (top, bottom)
+        guard top >= 0, bottom > top, right > left else { return nil }
+        return (left, top, right, bottom)
     }
 
-    /// y of the red light in a red-yellow-green row. Nil when the window has no traffic lights.
-    private static func trafficLightY(bytes: [UInt8], width: Int, height: Int) -> Int? {
-        var bestY = -1
-        var bestEnd = height
-        var y = 0
-        while y < height {
-            var x = 0
-            while x < width - 24 {
-                let pixel = (y * width + x) * 4
-                let red = Int(bytes[pixel])
-                let green = Int(bytes[pixel + 1])
-                let blue = Int(bytes[pixel + 2])
-                let alpha = Int(bytes[pixel + 3])
-                if isRed(red, green, blue, alpha),
-                   let yellowX = chromaX(bytes: bytes, width: width, height: height, x: x + 6, y: y, kind: 1),
-                   chromaX(bytes: bytes, width: width, height: height, x: yellowX + 6, y: y, kind: 2) != nil {
-                    let end = min(y, height - 1 - y)
-                    if bestY < 0 || end < bestEnd {
-                        bestY = y
-                        bestEnd = end
+    /// y of the topmost red light in a red-yellow-green row inside the window. Nil when it has none.
+    private static func trafficLightY(
+        bytes: [UInt8],
+        width: Int,
+        height: Int,
+        box: (left: Int, top: Int, right: Int, bottom: Int)
+    ) -> Int? {
+        var y = box.top
+        let yLimit = min(box.bottom, height - 1)
+        let xLimit = max(box.left, min(box.right, width - 1) - 24)
+        while y <= yLimit {
+            var x = box.left
+            while x < xLimit {
+                if x >= 0, x < width {
+                    let pixel = (y * width + x) * 4
+                    let red = Int(bytes[pixel])
+                    let green = Int(bytes[pixel + 1])
+                    let blue = Int(bytes[pixel + 2])
+                    let alpha = Int(bytes[pixel + 3])
+                    if isRed(red, green, blue, alpha),
+                       let yellowX = chromaX(bytes: bytes, width: width, height: height, x: x + 6, y: y, kind: 1),
+                       chromaX(bytes: bytes, width: width, height: height, x: yellowX + 6, y: y, kind: 2) != nil {
+                        return y
                     }
                 }
                 x += 2
             }
             y += 2
         }
-        return bestY >= 0 ? bestY : nil
+        return nil
     }
 
     /// `kind` 1 is yellow, 2 is green. Returns the x of the first match to the right of `x`.
@@ -969,22 +995,26 @@ final class GenieRenderer {
         a > 180 && g > 140 && r < 170 && b < 180 && g > r + 25 && g > b + 15
     }
 
-    /// Median y of near-white pixels. The timer digits are that blob on a dark device.
-    private static func whiteDigitY(bytes: [UInt8], width: Int, height: Int, bounds: (top: Int, bottom: Int)) -> Int? {
-        let x0 = width / 6
-        let x1 = width - width / 6
+    /// Median y of near-white pixels inside the window. The timer digits are that blob on a dark device.
+    /// The band is the middle of the window, not the middle of the screen, so left and right agree.
+    private static func whiteDigitY(bytes: [UInt8], width: Int, box: (left: Int, top: Int, right: Int, bottom: Int)) -> Int? {
+        let span = box.right - box.left
+        let x0 = box.left + span / 6
+        let x1 = box.right - span / 6
         var ys: [Int] = []
-        var y = bounds.top
-        while y <= bounds.bottom {
+        var y = box.top
+        while y <= box.bottom {
             var x = x0
             while x < x1 {
-                let pixel = (y * width + x) * 4
-                let red = Int(bytes[pixel])
-                let green = Int(bytes[pixel + 1])
-                let blue = Int(bytes[pixel + 2])
-                let alpha = Int(bytes[pixel + 3])
-                if alpha > 200, red > 220, green > 220, blue > 220 {
-                    ys.append(y)
+                if x >= 0, x < width {
+                    let pixel = (y * width + x) * 4
+                    let red = Int(bytes[pixel])
+                    let green = Int(bytes[pixel + 1])
+                    let blue = Int(bytes[pixel + 2])
+                    let alpha = Int(bytes[pixel + 3])
+                    if alpha > 200, red > 220, green > 220, blue > 220 {
+                        ys.append(y)
+                    }
                 }
                 x += 2
             }
