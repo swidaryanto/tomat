@@ -154,6 +154,30 @@ final class SideTabClockTests: XCTestCase {
     }
 }
 
+/// Saved opacities from the old 10% slider land on 20%, 60%, or 100%.
+final class FloatOpacityTests: XCTestCase {
+    func testStopsStayPut() {
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.2), 0.2)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.6), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(1), 1)
+    }
+
+    func testOldStepsSnapToTheNearestStop() {
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.3), 0.2)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.4), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.5), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.7), 0.6)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.8), 1)
+        XCTAssertEqual(Pref.snappedFloatOpacity(0.9), 1)
+    }
+
+    func testOutOfRangeSnapsToAnEnd() {
+        XCTAssertEqual(Pref.snappedFloatOpacity(0), 0.2)
+        XCTAssertEqual(Pref.snappedFloatOpacity(1.4), 1)
+        XCTAssertEqual(Pref.snappedFloatOpacity(.nan), 0.6)
+    }
+}
+
 /// Hover matches the device window: faded only while floating and the pointer is outside.
 final class SideTabOpacityTests: XCTestCase {
     func testSolidOnHoverAndWhenNotFloating() {
@@ -161,6 +185,18 @@ final class SideTabOpacityTests: XCTestCase {
         XCTAssertEqual(faded, CGFloat(0.6))
         XCTAssertEqual(SideTabOpacity.alpha(floating: true, pointerInside: true, floatOpacity: 0.6), CGFloat(1))
         XCTAssertEqual(SideTabOpacity.alpha(floating: false, pointerInside: false, floatOpacity: 0.6), CGFloat(1))
+    }
+
+    /// Side tab mode never puts the main window on the floating level, so the tab must use this
+    /// predicate itself. It is the same rule that fades Device and Minimal.
+    func testOpacityAppliesMatchesTheDeviceFloatSetting() {
+        XCTAssertFalse(SideTabOpacity.opacityApplies(floatOnTop: "never", timerRunning: true))
+        XCTAssertFalse(SideTabOpacity.opacityApplies(floatOnTop: "running", timerRunning: false))
+        XCTAssertTrue(SideTabOpacity.opacityApplies(floatOnTop: "running", timerRunning: true))
+        XCTAssertTrue(SideTabOpacity.opacityApplies(floatOnTop: "always", timerRunning: false))
+        let floating = SideTabOpacity.opacityApplies(floatOnTop: "running", timerRunning: true)
+        XCTAssertEqual(SideTabOpacity.alpha(floating: floating, pointerInside: false, floatOpacity: 0.4), CGFloat(0.4))
+        XCTAssertEqual(SideTabOpacity.alpha(floating: floating, pointerInside: true, floatOpacity: 0.4), CGFloat(1))
     }
 }
 
@@ -187,6 +223,36 @@ final class SideTabChromeTests: XCTestCase {
     func testOpenedListSurvivesATickWhileTheWindowIsNotVisibleYet() {
         XCTAssertTrue(SideTabChrome.keepsExpandedList(presentingExpandedList: true))
         XCTAssertFalse(SideTabChrome.keepsExpandedList(presentingExpandedList: false))
+    }
+}
+
+/// Play tucks a visible window into the tab. Side tab mode never installs the mini strip.
+final class SideTabGenieTests: XCTestCase {
+    func testReduceMotionOnlyFades() {
+        XCTAssertFalse(SideTabGenie.animatesFrame(reduceMotion: true))
+        XCTAssertTrue(SideTabGenie.animatesFrame(reduceMotion: false))
+    }
+
+    func testSideTabModeNeverUsesTheMiniStrip() {
+        XCTAssertFalse(SideTabGenie.allowsMiniStrip(sideTabMode: true))
+        XCTAssertTrue(SideTabGenie.allowsMiniStrip(sideTabMode: false))
+    }
+
+    func testPlayTucksAVisibleWindowButAnOpenedListStays() {
+        XCTAssertTrue(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: true, windowVisible: true, listHeldOpen: false))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: true, windowVisible: true, listHeldOpen: true))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: false, windowVisible: true, listHeldOpen: false))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: false, sessionActive: true, windowVisible: true, listHeldOpen: false))
+        XCTAssertFalse(SideTabGenie.tucksOnSession(
+            sideTabMode: true, sessionActive: true, windowVisible: false, listHeldOpen: false))
+    }
+
+    func testGenieDuration() {
+        XCTAssertEqual(SideTabGenie.duration, 0.3, accuracy: 0.0001)
     }
 }
 

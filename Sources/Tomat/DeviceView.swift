@@ -1,14 +1,22 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Written out by hand: the @Entry shortcut is a macro, and macro plugins only ship with Xcode.
 private struct ThemePreviewKey: EnvironmentKey { static let defaultValue = false }
+private struct OvertimeDiscardHoverKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
     /// Theme picker thumbnails: show a still "12:30" and the theme's name instead of the live timer.
     var isThemePreview: Bool {
         get { self[ThemePreviewKey.self] }
         set { self[ThemePreviewKey.self] = newValue }
+    }
+
+    /// Self-test paints the Discard pill in its hover colors without a pointer.
+    var overtimeDiscardHover: Bool {
+        get { self[OvertimeDiscardHoverKey.self] }
+        set { self[OvertimeDiscardHoverKey.self] = newValue }
     }
 }
 
@@ -39,7 +47,8 @@ private struct KeysDevice: View {
     let tall: Bool
     @State private var rowWidth: CGFloat = 332
 
-    private var showGrille: Bool { (timer.isOvertime && !preview) || theme.grilleAlways }
+    /// LED's speaker is part of the key row. Graphite keeps the three keys in overtime too.
+    private var showGrille: Bool { theme.grilleAlways }
 
     /// Three keys + a grille 1.35× as wide, 2pt gaps.
     private var grilleWidth: CGFloat { max(0, (rowWidth - 3 * 2) / 4.35 * 1.35) }
@@ -93,7 +102,8 @@ private struct RadioDevice: View {
             TuningDial(theme: theme).frame(height: 40)
             ScreenContent(theme: theme, leading: true, clockSize: 44, showTicks: false, radioKeys: true,
                           baseHeight: 90, showHeader: false)
-                .padding(.top, 10) // the old VStack spacing, kept off the speaker so overtime can use 4pt
+                // Running keeps the old 10pt under the dial. Overtime pins its label 6pt below it.
+                .padding(.top, overtime ? 6 : 10)
                 .frame(minHeight: 90, maxHeight: tall ? .infinity : 90)
             // Taller windows share the extra height between the digits and the speaker.
             RadioGrille(theme: theme)
@@ -175,6 +185,23 @@ private struct RadioGrille: View {
     }
 }
 
+/// Every theme's play control and the hotkey. `start()` is what tucks the window.
+@MainActor
+enum DevicePlay {
+    static let accessibilityID = "tomat-play"
+
+    static func press(_ timer: PomodoroTimer) {
+        timer.toggle()
+    }
+}
+
+private extension View {
+    func playControl() -> some View {
+        accessibilityIdentifier(DevicePlay.accessibilityID)
+            .accessibilityLabel("Start")
+    }
+}
+
 /// Knurled tuning knob that starts and pauses the timer.
 private struct RadioKnob: View {
     @Environment(PomodoroTimer.self) private var timer
@@ -183,13 +210,14 @@ private struct RadioKnob: View {
     var size: CGFloat = 56
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
                 .font(.system(size: size * 0.25, weight: .bold))
                 .foregroundStyle(theme.playIcon)
         }
         .buttonStyle(RadioKnobStyle(theme: theme, size: size))
         .frame(width: size, height: size)
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }
@@ -266,14 +294,17 @@ private struct StopwatchDevice: View {
                 .overlay(shell.strokeBorder(.black.opacity(0.08), lineWidth: 1))
                 .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
         )
+        // The tabs stick out of the body, but they have to sit inside this view or the click misses.
+        .padding(.top, Self.pusherHeight)
         .overlay(alignment: .top) {
             HStack(alignment: .top) {
                 Button { timer.adjust(minutes: -5) } label: { Text("−5") }
                     .buttonStyle(PusherStyle(face: Stopwatch.pusher, width: 52, sound: .minus))
                     .help("−5 minutes")
                 Spacer()
-                Button { timer.toggle() } label: { Text(timer.isRunning && !preview ? "STOP" : "START") }
+                Button { DevicePlay.press(timer) } label: { Text(timer.isRunning && !preview ? "STOP" : "START") }
                     .buttonStyle(PusherStyle(face: theme.playFace, width: 80, sound: .play))
+                    .playControl()
                     .help(timer.isRunning ? "Pause" : "Start")
                 Spacer()
                 Button { timer.adjust(minutes: 5) } label: { Text("+5") }
@@ -281,9 +312,8 @@ private struct StopwatchDevice: View {
                     .help("+5 minutes")
             }
             .padding(.horizontal, 40)
-            .offset(y: -Self.pusherHeight)
         }
-        .padding(.top, Self.pusherHeight + 12) // clear of the title bar
+        .padding(.top, 12) // clear of the title bar
     }
 }
 
@@ -358,12 +388,13 @@ private struct StopwatchPlayKey: View {
     let theme: Theme
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(theme.playIcon)
         }
         .buttonStyle(MiniKeyStyle(face: theme.playFace))
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }
@@ -444,8 +475,9 @@ private struct ScreenContent: View {
 
     var body: some View {
         GeometryReader { geo in
-            content(scale: scale(for: geo.size))
-                .frame(width: geo.size.width, height: geo.size.height)
+            content(scale: scale(for: geo.size), height: geo.size.height)
+                .frame(width: geo.size.width, height: geo.size.height,
+                       alignment: (radioKeys && showOvertime) ? .top : .center)
         }
     }
 
@@ -461,9 +493,22 @@ private struct ScreenContent: View {
 
     private var showOvertime: Bool { timer.isOvertime && !preview }
 
-    private func content(scale k: CGFloat) -> some View {
+    /// Gap between the overtime label, the digits, and the discard/include row.
+    private static let overtimeSpacing: CGFloat = 6
+    /// Radio's screen is short. A tighter gap keeps the pills above the speaker grille.
+    private static let radioOvertimeSpacing: CGFloat = 4
+    /// Gap between discard and include.
+    private static let overtimeButtonSpacing: CGFloat = 8
+    /// Buttons stay at least this far above the screen's bottom edge.
+    private static let overtimeBottomInset: CGFloat = 10
+    /// Radio: just enough air that the pill shadow stays off the grille.
+    private static let radioOvertimeBottomInset: CGFloat = 4
+    private static let pillHeight: CGFloat = 22
+    private static let radioPillHeight: CGFloat = 20
+
+    private func content(scale k: CGFloat, height: CGFloat) -> some View {
         let clockSize = self.clockSize * k
-        return VStack(alignment: leading ? .leading : .center, spacing: 2 * k) {
+        return VStack(alignment: leading ? .leading : .center, spacing: showOvertime ? 0 : 2 * k) {
             // Header always spans the full screen width: cup hard left, date hard right.
             if showHeader {
             HStack {
@@ -477,10 +522,13 @@ private struct ScreenContent: View {
             }
 
             if showOvertime {
-                // Extra screen height stays above the block. The rows themselves are 4pt apart,
-                // and the device layouts add 4pt under the buttons (keys, speaker, or control panel).
+                // Date stays put. The label, digits, and buttons are one group, centered in
+                // whatever screen is left under the date. The 10pt inset keeps the buttons
+                // off the bezel when that leftover space is small. Radio is the short screen:
+                // the group stays under the dial instead of centering up into it.
+                if !radioKeys { Spacer(minLength: 0) }
+                overtimeBlock(clockSize: overtimeFontSize(screenHeight: height, scale: k))
                 Spacer(minLength: 0)
-                overtimeBlock(clockSize: clockSize)
             } else {
                 Spacer(minLength: 0)
                 if preview {
@@ -506,13 +554,36 @@ private struct ScreenContent: View {
                 if !radioKeys { Spacer(minLength: 0) }
             }
         }
+        .padding(.bottom, showOvertime ? (radioKeys ? Self.radioOvertimeBottomInset : Self.overtimeBottomInset) : 0)
         .shadow(color: .black.opacity(onGrille ? 0.95 : 0), radius: onGrille ? 3 : 0)
         .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
     }
 
-    /// Speaker + "overtime", the dot-matrix (or LCD) readout, then discard / include. 4pt between each.
+    /// Same size as the running clock. Shrink only when the label, digits, and buttons
+    /// would not fit under the date. Radio never goes below the running size.
+    private func overtimeFontSize(screenHeight: CGFloat, scale k: CGFloat) -> CGFloat {
+        let running = clockSize * k
+        if radioKeys { return running }
+        let header: CGFloat = showHeader ? 20 : 0
+        let chrome = header + 20 + Self.pillHeight + Self.overtimeSpacing * 2 + Self.overtimeBottomInset
+        let budget = screenHeight - chrome
+        let drawn = running * overtimeDigitFactor
+        guard budget > 8, drawn > budget, drawn > 0 else { return running }
+        return running * (budget / drawn)
+    }
+
+    /// How tall this theme's digits are, as a fraction of the font size passed to `ClockText`.
+    private var overtimeDigitFactor: CGFloat {
+        switch theme.digits {
+        case .segments: return 0.8
+        case .dots: return CGFloat(7) / CGFloat(11)
+        case .sans: return 0.72 // SF digits are ~0.72 of the font size
+        }
+    }
+
+    /// Speaker + "overtime", the same digits as the running clock, then discard / include.
     private func overtimeBlock(clockSize: CGFloat) -> some View {
-        VStack(alignment: leading ? .leading : .center, spacing: 4) {
+        VStack(alignment: leading ? .leading : .center, spacing: radioKeys ? Self.radioOvertimeSpacing : Self.overtimeSpacing) {
             HStack(spacing: 5) {
                 Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue)
                 Text("overtime")
@@ -520,16 +591,31 @@ private struct ScreenContent: View {
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(theme.dim)
 
-            // Plain-digit themes switch to dot-matrix in overtime so it's obvious at a glance.
-            clockRow(ClockText(text: formatClock(timer.overtime),
-                               digits: theme.digits == .sans ? .dots : theme.digits,
-                               size: clockSize * 0.75, color: theme.text),
-                     floatControls: true)
+            overtimeClock(size: clockSize)
 
-            HStack(spacing: 6) {
-                Pill(title: "discard", theme: theme) { timer.finish(includeOvertime: false) }
-                Pill(title: "include", theme: theme) { timer.finish(includeOvertime: true) }
+            HStack(spacing: Self.overtimeButtonSpacing) {
+                Pill(title: "Discard", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight, previewsHover: true) {
+                    timer.finish(includeOvertime: false)
+                }
+                Pill(title: "Include", theme: theme, height: radioKeys ? Self.radioPillHeight : Self.pillHeight) {
+                    timer.finish(includeOvertime: true)
+                }
             }
+        }
+    }
+
+    /// Radio lays the sans clock out at its glyph height. The font size stays the running
+    /// size; the extra line box was pushing the pills down into the speaker grille.
+    @ViewBuilder
+    private func overtimeClock(size clockSize: CGFloat) -> some View {
+        let row = clockRow(ClockText(text: formatClock(timer.overtime),
+                                     digits: theme.digits,
+                                     size: clockSize, color: theme.text),
+                           floatControls: true)
+        if radioKeys {
+            row.frame(height: clockSize * overtimeDigitFactor)
+        } else {
+            row
         }
     }
 
@@ -537,9 +623,8 @@ private struct ScreenContent: View {
     private func clockRow<Clock: View>(_ clock: Clock, floatControls: Bool = false) -> some View {
         if radioKeys {
             if floatControls {
-                // The knurled knob is 56pt and the overtime readout is ~21pt. Letting the knob
-                // set the row height would leave ~17pt of empty space above and below the digits.
-                // The controls hang off the readout instead, so the 4pt stack gaps land on the digits.
+                // The knurled knob is 56pt. Letting it set the row height would pad the readout.
+                // The controls hang off the digits instead, so the stack gaps land on the clock.
                 clock
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .trailing) { radioControls }
@@ -601,8 +686,6 @@ private struct LabelField: View {
                 alignment: leading ? .left : .center,
                 fontSize: size,
                 textColor: NSColor(theme.label),
-                placeholder: placeholderText,
-                placeholderColor: NSColor(placeholderColor),
                 onCommit: { text in
                     timer.setLabel(text)
                     editing = false
@@ -672,8 +755,6 @@ private struct InlineLabelEditor: NSViewRepresentable {
     var alignment: NSTextAlignment
     var fontSize: CGFloat
     var textColor: NSColor
-    var placeholder: String
-    var placeholderColor: NSColor
     var onCommit: (String) -> Void
     var onCancel: () -> Void
 
@@ -715,10 +796,9 @@ private struct InlineLabelEditor: NSViewRepresentable {
         field.font = font
         field.textColor = textColor
         field.alignment = alignment
-        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
-            .font: font,
-            .foregroundColor: placeholderColor,
-        ])
+        // The prompt is the resting SwiftUI text. Putting it on the field keeps it
+        // on screen after the click, with the caret sitting in the phrase.
+        field.placeholderAttributedString = nil
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -823,22 +903,123 @@ private struct TickMarks: View {
     }
 }
 
+/// Discard / include. A macOS capsule: light on the light devices, dark on the dark ones.
+/// Hover lives here because `ButtonStyle` cannot see the pointer.
 private struct Pill: View {
     let title: String
     let theme: Theme
+    var height: CGFloat = 22
+    /// Discard only: the self-test can force the hover colors.
+    var previewsHover = false
     let action: () -> Void
+    @State private var isHovered = false
+    @State private var cursorPushed = false
+    @Environment(\.overtimeDiscardHover) private var discardHoverPreview
+
+    private var hovered: Bool { isHovered || (previewsHover && discardHoverPreview) }
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(theme.text.opacity(0.8))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 5).strokeBorder(theme.dim.opacity(0.5), lineWidth: 1))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OvertimePillStyle(dark: theme.isDark, height: height, hovered: hovered))
+        .onHover { applyHover($0) }
+        .onDisappear { applyHover(false) }
+    }
+
+    /// Push the hand cursor once per hover, and pop it on leave or when the pill goes away.
+    private func applyHover(_ hovering: Bool) {
+        isHovered = hovering
+        if hovering {
+            guard !cursorPushed else { return }
+            NSCursor.pointingHand.push()
+            cursorPushed = true
+        } else if cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
+    }
+}
+
+private struct OvertimePillStyle: ButtonStyle {
+    let dark: Bool
+    var height: CGFloat = 22
+    var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let showHover = hovered && !pressed
+        let fillTop: Color
+        let fillBottom: Color
+        let border: Color
+        let label: Color
+        if dark {
+            if pressed {
+                fillTop = Color.white.opacity(0.10)
+                fillBottom = Color.white.opacity(0.07)
+                border = Color.white.opacity(0.15)
+                label = Color.white.opacity(0.9)
+            } else if showHover {
+                fillTop = Color.white.opacity(0.20)
+                fillBottom = Color.white.opacity(0.16)
+                border = Color.white.opacity(0.25)
+                label = Color.white
+            } else {
+                fillTop = Color.white.opacity(0.14)
+                fillBottom = Color.white.opacity(0.10)
+                border = Color.white.opacity(0.15)
+                label = Color.white.opacity(0.9)
+            }
+        } else if pressed {
+            fillTop = Color(white: 0.94)
+            fillBottom = Color(white: 0.90)
+            border = Color.black.opacity(0.12)
+            label = Color.black.opacity(0.85)
+        } else if showHover {
+            fillTop = Color.white
+            fillBottom = Color.white
+            border = Color.black.opacity(0.18)
+            label = Color.black.opacity(0.85)
+        } else {
+            fillTop = Color(white: 0.99)
+            fillBottom = Color(white: 0.95)
+            border = Color.black.opacity(0.12)
+            label = Color.black.opacity(0.85)
+        }
+        let shadowOpacity: Double
+        let shadowRadius: CGFloat
+        let shadowY: CGFloat
+        if pressed {
+            shadowOpacity = 0.06
+            shadowRadius = 1.0
+            shadowY = 0.5
+        } else if showHover && !dark {
+            shadowOpacity = 0.16
+            shadowRadius = 4.0
+            shadowY = 1.5
+        } else {
+            shadowOpacity = 0.12
+            shadowRadius = 2.5
+            shadowY = 1.0
+        }
+        let lift: CGFloat = (showHover && !dark && !reduceMotion) ? -0.5 : 0.0
+        return configuration.label
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(label)
+            .padding(.horizontal, 12)
+            .frame(height: height)
+            .background {
+                Capsule()
+                    .fill(LinearGradient(colors: [fillTop, fillBottom], startPoint: .top, endPoint: .bottom))
+                    .overlay(Capsule().strokeBorder(border, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
+            }
+            .offset(y: lift)
+            .scaleEffect((pressed && !reduceMotion) ? 0.97 : 1.0)
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.15), value: hovered)
+            .animation(.easeOut(duration: 0.12), value: pressed)
     }
 }
 
@@ -879,10 +1060,11 @@ private struct PlayKey: View {
     let shape: Theme.KeyShape
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill").foregroundStyle(theme.playIcon)
         }
         .keyStyle(face: theme.playFace, theme: theme, shape: shape, sound: .play)
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }
@@ -1128,7 +1310,7 @@ struct MinimalStrip: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.45))
                         .allowsHitTesting(false) // the rest of the strip still drags the window
-                    Button { timer.toggle() } label: {
+                    Button { DevicePlay.press(timer) } label: {
                         Image(systemName: timer.isRunning ? "pause.fill" : "play.fill")
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(.white)
@@ -1136,6 +1318,7 @@ struct MinimalStrip: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .playControl()
                     .help(timer.isRunning ? "Pause" : "Start")
                 }
                 .transition(.opacity)
@@ -1296,12 +1479,13 @@ private struct BrassKnob: View {
     var size: CGFloat = 38
 
     var body: some View {
-        Button { timer.toggle() } label: {
+        Button { DevicePlay.press(timer) } label: {
             Image(systemName: timer.isRunning && !preview ? "pause.fill" : "play.fill")
                 .font(.system(size: size * 0.32, weight: .bold))
                 .foregroundStyle(Color(red: 0.27, green: 0.18, blue: 0.06))
         }
         .buttonStyle(KnobStyle(size: size))
+        .playControl()
         .help(timer.isRunning ? "Pause" : "Start")
     }
 }
@@ -1368,8 +1552,8 @@ private struct AmpDevice: View {
             ScreenContent(theme: theme, baseHeight: 181 - 24, showHeader: false, onGrille: true)
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
-                // Overtime's discard/include row sits 4pt above the control panel; other states keep 12.
-                .padding(.bottom, timer.isOvertime && !preview ? 4 : 12)
+                // Overtime keeps its own 10pt inset inside the grille; other states keep 12.
+                .padding(.bottom, timer.isOvertime && !preview ? 0 : 12)
                 .frame(minHeight: 181, maxHeight: tall ? .infinity : 181)
                 .background(GrilleWindow())
                 .padding(.horizontal, 10)
@@ -1424,6 +1608,89 @@ private struct LEDBar: View {
         .padding(.vertical, 4)
         .background(Capsule().fill(Color.black).overlay(Capsule().strokeBorder(.white.opacity(0.08), lineWidth: 1)))
         .help("Session progress")
+    }
+}
+
+/// `TOMAT_MAIN_SELFTEST=1`: the device for every theme in running, paused, and overtime.
+@MainActor
+enum MainSelfTest {
+    private static let width: CGFloat = ContentView.listWidth - 30
+
+    static func renderAll() {
+        let root = URL(fileURLWithPath: "/tmp/tomat-main", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let timer = PomodoroTimer()
+        let minute: TimeInterval = 60
+        // Running and paused show 18:24 left of 25:00. Overtime shows 30:27.
+        let states: [(String, TimeInterval, TimeInterval, Bool)] = [
+            ("running", 25 * minute, 6 * minute + 36.0, true),
+            ("paused", 25 * minute, 6 * minute + 36.0, false),
+            ("overtime", 25 * minute, 55 * minute + 27.0, true),
+        ]
+        let window = NSWindow(
+            contentRect: NSRect(x: -4_000, y: -4_000, width: width, height: 400),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.acceptsMouseMovedEvents = true
+        window.orderFrontRegardless()
+        for theme in Theme.all {
+            for state in states {
+                timer.pose(duration: state.1, elapsed: state.2, running: state.3, label: "Notes")
+                writeFrame(theme: theme, timer: timer, window: window, root: root, name: state.0, hover: false)
+            }
+            writeFrame(theme: theme, timer: timer, window: window, root: root, name: "overtime-hover", hover: true)
+        }
+        window.orderOut(nil)
+    }
+
+    /// One device image. `hover` forces the Discard pill into its hover colors.
+    private static func writeFrame(theme: Theme, timer: PomodoroTimer, window: NSWindow, root: URL, name: String, hover: Bool) {
+        let host = NSHostingView(rootView: DeviceView(theme: theme)
+            .environment(timer)
+            .environment(\.overtimeDiscardHover, hover)
+            .frame(width: width))
+        host.sizingOptions = [.intrinsicContentSize]
+        host.safeAreaRegions = []
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        window.contentView = host
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 800)
+        host.layoutSubtreeIfNeeded()
+        let fitted = host.fittingSize.height
+        let height: CGFloat = fitted > 1 ? fitted : 400
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        window.setContentSize(NSSize(width: width, height: height))
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let scale = max(window.backingScaleFactor, 2)
+        let url = root.appendingPathComponent("\(theme.id)-\(name).png")
+        guard let image = snapshot(host, scale: scale) else { return }
+        write(image, to: url)
+    }
+
+    /// AppKit caches the view into a bitmap that is already upright. A layer render plus a
+    /// y-flip was turning the pill labels upside down while the rest of the device stayed put.
+    private static func snapshot(_ host: NSView, scale: CGFloat) -> CGImage? {
+        host.layoutSubtreeIfNeeded()
+        host.needsDisplay = true
+        host.displayIfNeeded()
+        host.displayIgnoringOpacity(host.bounds)
+        let bounds = host.bounds
+        let safeScale = max(scale, CGFloat(1))
+        guard bounds.width * safeScale > 1, bounds.height * safeScale > 1 else { return nil }
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        guard rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return nil }
+        host.cacheDisplay(in: bounds, to: rep)
+        return rep.cgImage
+    }
+
+    private static func write(_ image: CGImage, to url: URL) {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
     }
 }
 

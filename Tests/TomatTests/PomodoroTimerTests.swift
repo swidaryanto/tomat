@@ -471,6 +471,25 @@ private func postDayChange() {
     }
 }
 
+final class SessionStartTests: XCTestCase {
+    @MainActor
+    func testStartNotifiesOnceAndPauseDoesNot() {
+        let timer = makeTimer(IsolatedDefaults())
+        var starts = 0
+        timer.onSessionStart = { starts += 1 }
+        timer.pinIdleDuration(minutes: 5)
+        XCTAssertEqual(timer.duration, TimeInterval(5 * 60))
+        timer.start()
+        timer.start()
+        XCTAssertEqual(starts, 1)
+        timer.pause()
+        XCTAssertEqual(starts, 1)
+        timer.toggle()
+        XCTAssertEqual(starts, 2)
+        timer.pause()
+    }
+}
+
 @MainActor
 private func makeTimer(_ box: IsolatedDefaults) -> PomodoroTimer {
     PomodoroTimer(defaults: box.store, calendar: utcCalendar())

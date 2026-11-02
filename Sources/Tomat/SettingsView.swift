@@ -1,88 +1,468 @@
 import AppKit
+import QuartzCore
 import ServiceManagement
 import SwiftUI
 
-/// A segmented switch between three short pages, and the page underneath.
-/// The window shows "Tomat Settings" in its (transparent) title bar, so there's no header here.
+/// One motion for every Settings tab change. Content, the sliding pill, and the window frame all read these.
+enum SettingsPageMotion {
+    /// Strong ease-out. Fast at the start, settled at the end. Not ease-in, not linear.
+    static let curve = (x1: 0.23, y1: 1.0, x2: 0.32, y2: 1.0)
+    static let duration: TimeInterval = 0.22
+    static let reduceDuration: TimeInterval = 0.12
+    /// Same distance for an adjacent tab and for a skip. Direction comes from the index, not the distance.
+    static let offset: CGFloat = 10
+    /// Blur is not applied. A SwiftUI blur on a page that was fading rasterized it blank and left it blank.
+    static let blur: CGFloat = 0
+
+    static func animation(reduceMotion: Bool) -> Animation {
+        .timingCurve(curve.x1, curve.y1, curve.x2, curve.y2, duration: reduceMotion ? reduceDuration : duration)
+    }
+
+    static var timingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
+    }
+}
+
+/// One page's form. No opacity, offset, or blur — the pager fades the hosting view, not this tree.
+struct SettingsPageContent: View {
+    var page: SettingsView.Page
+
+    var body: some View {
+        Group {
+            switch page {
+            case .general:
+                SettingsForm { GeneralSection(); TimerSection() }
+                    .fixedSize(horizontal: false, vertical: true)
+            case .sounds:
+                SettingsForm { VolumeSection(); ChimeSection() }
+                    .fixedSize(horizontal: false, vertical: true)
+            case .themes:
+                ThemeSettings()
+            }
+        }
+        .modifier(SystemSettingsScheme())
+    }
+}
+
+/// The segmented control only. Its selection is a class property, so a click updates it before the animation starts.
+final class SettingsSelection: ObservableObject {
+    @Published var selection: SettingsView.Page = .general
+    var choose: ((SettingsView.Page) -> Void)?
+}
+
+private struct SettingsTabStrip: View {
+    @ObservedObject var model: SettingsSelection
+
+    var body: some View {
+        PageTabs(selection: model.selection) { model.choose?($0) }
+            .padding(.horizontal, 20)
+            .modifier(SystemSettingsScheme())
+    }
+}
+
+/// Hosting view that stays in the hierarchy for the life of the window. Hits pass through while it is faded out.
+final class SettingsPageHost: NSHostingView<AnyView> {
+    var allowsHits = true
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard allowsHits, alphaValue > 0.05 else { return nil }
+        return super.hitTest(point)
+    }
+}
+
+/// Three page hosts, built and measured once. Tab changes fade those hosts and the window frame together.
+/// The stage is not flipped. A flipped clip plus the snapshot's y-flip turned the self-test PNGs upside down.
+final class SettingsPager: NSView {
+    let selection: SettingsSelection
+    private let tabHost: NSHostingView<SettingsTabStrip>
+    private let stage = NSView(frame: .zero)
+    /// Tall as General. Its top stays under the tabs, so page frames do not move when the window height does.
+    private let shelf = NSView(frame: .zero)
+    private var hosts: [SettingsView.Page: SettingsPageHost] = [:]
+    private var pageHeights: [SettingsView.Page: CGFloat] = [:]
+    private let topInset: CGFloat
+    private var tabHeight: CGFloat = 28
+    private(set) var page: SettingsView.Page = .general
+    /// Distance from the top of this view to the page area. The self-test counts pixels below it.
+    private(set) var contentTop: CGFloat = 0
+    private var motionToken = 0
+    private var didPlace = false
+
+    @MainActor
+    init(timer: PomodoroTimer, topInset: CGFloat) {
+        let selection = SettingsSelection()
+        self.selection = selection
+        self.topInset = topInset
+        tabHost = NSHostingView(rootView: SettingsTabStrip(model: selection))
+        super.init(frame: NSRect(x: 0, y: 0, width: 480, height: 480))
+        wantsLayer = true
+        // layout() places the tab and the stage. Autoresizing would also move the pages and cancel the slide.
+        autoresizesSubviews = false
+        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        stage.wantsLayer = true
+        stage.autoresizesSubviews = false
+        stage.layer?.masksToBounds = true
+        stage.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        shelf.wantsLayer = true
+        shelf.autoresizesSubviews = false
+        stage.addSubview(shelf)
+        tabHost.safeAreaRegions = []
+        addSubview(tabHost)
+        addSubview(stage)
+        buildPages(timer: timer)
+        selection.choose = { [weak self] page in
+            self?.show(page, animated: true)
+        }
+        tabHost.sizingOptions = [.intrinsicContentSize]
+        tabHost.frame.size.width = 480
+        tabHost.layoutSubtreeIfNeeded()
+        let fittedTab = tabHost.fittingSize.height
+        if fittedTab.isFinite, fittedTab > 1 { tabHeight = fittedTab }
+        tabHost.sizingOptions = []
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let color = NSColor.controlBackgroundColor.cgColor
+        layer?.backgroundColor = color
+        stage.layer?.backgroundColor = color
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let tabY = bounds.height - topInset - 6 - tabHeight
+        tabHost.frame = NSRect(x: 0, y: tabY, width: width, height: tabHeight)
+        let stageHeight = max(0, tabY - 8)
+        stage.frame = NSRect(x: 0, y: 0, width: width, height: stageHeight)
+        contentTop = bounds.height - stage.frame.maxY
+        let shelfHeight = max(pageHeights[.general] ?? 320, 1)
+        // Negative y when the window is the shorter Sounds page. The stage clips it. Hosts stay put.
+        shelf.frame = NSRect(x: 0, y: stageHeight - shelfHeight, width: width, height: shelfHeight)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !didPlace else { return }
+        didPlace = true
+        layoutSubtreeIfNeeded()
+        // One more measure now that the hosts are in the window. Clicks do not measure again.
+        let width = bounds.width > 1 ? bounds.width : 480
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            pageHeights[candidate] = measuredBodyHeight(host, width: width)
+        }
+        applyPageFrames(width: width)
+        for candidate in SettingsView.Page.allCases {
+            place(candidate, x: 0, alpha: candidate == .general ? 1 : 0, hits: candidate == .general)
+        }
+    }
+
+    private var didWarm = false
+
+    /// Draws every page once, while the window is up, so a later fade reveals pixels that already exist.
+    /// Hidden pages stay at alpha 0. `displayIgnoringOpacity` still commits their layer trees.
+    /// Screen updates are held so nothing flashes. Clicks do not build, measure, or display these again.
+    func warmPages() {
+        guard !didWarm else { return }
+        didWarm = true
+        window?.disableScreenUpdatesUntilFlush()
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            let show = candidate == page
+            host.alphaValue = show ? 1 : 0
+            host.layoutSubtreeIfNeeded()
+            if show {
+                host.displayIfNeeded()
+            } else {
+                host.displayIgnoringOpacity(host.bounds)
+            }
+        }
+    }
+
+    /// Puts the window at the cached height of the current page. No animation.
+    func applyRestingFrame() {
+        guard let window, let frame = frameByChangingHeight(to: windowHeight(for: page)) else { return }
+        window.setFrame(frame, display: true, animate: false)
+    }
+
+    /// Full window height for a page, from the heights measured when the window was created.
+    /// Themes keeps General's height and scrolls.
+    func windowHeight(for target: SettingsView.Page) -> CGFloat {
+        let bodyPage: SettingsView.Page = target == .themes ? .general : target
+        let body = pageHeights[bodyPage] ?? 0
+        let raw = topInset + 6 + tabHeight + 8 + body
+        let height = raw.isFinite && raw > 1 ? raw : 480
+        return min(max(ceil(height), 200), 4000)
+    }
+
+    /// Opacity and horizontal offset of the page that should be on screen, from the layer on screen.
+    func visiblePose() -> (opacity: Double, offset: Double) {
+        guard let host = hosts[page] else { return (0, 0) }
+        let presented = host.layer?.presentation()
+        let opacity = Double(presented?.opacity ?? Float(host.alphaValue))
+        let x = presented.map { Double($0.frame.origin.x) } ?? Double(host.frame.origin.x)
+        return (opacity, x)
+    }
+
+    /// Same path as a click on the segmented control. Selection changes before anything animates.
+    func show(_ target: SettingsView.Page, animated: Bool) {
+        guard target != page, let incoming = hosts[target], let outgoing = hosts[page] else { return }
+        let from = page
+        page = target
+        // The pill reads this directly. It must move on the click, not when the fade finishes.
+        selection.selection = target
+        tabHost.layoutSubtreeIfNeeded()
+        tabHost.displayIfNeeded()
+
+        motionToken += 1
+        let token = motionToken
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let distance: CGFloat = animated && !reduce ? SettingsPageMotion.offset : 0
+        let travel: CGFloat = target.index >= from.index ? 1 : -1
+        let duration = animated ? (reduce ? SettingsPageMotion.reduceDuration : SettingsPageMotion.duration) : 0
+        // Cached from window open. Measuring here is what stalled the click for 200–400ms.
+        let height = windowHeight(for: target)
+        let resized = frameByChangingHeight(to: height)
+
+        for candidate in SettingsView.Page.allCases where candidate != from && candidate != target {
+            place(candidate, x: 0, alpha: 0, hits: false)
+        }
+        if !animated {
+            place(target, x: 0, alpha: 1, hits: true)
+            place(from, x: 0, alpha: 0, hits: false)
+            if let window, let resized {
+                window.setFrame(resized, display: true, animate: false)
+            }
+            return
+        }
+
+        // Drop a half-finished fade so a second click cannot leave the arriving page at alpha 0.
+        incoming.layer?.removeAllAnimations()
+        outgoing.layer?.removeAllAnimations()
+        let incomingY = incoming.frame.origin.y
+        let outgoingY = outgoing.frame.origin.y
+        let incomingBox = NSRect(x: travel * distance, y: incomingY, width: incoming.frame.width, height: incoming.frame.height)
+        let arrivedBox = NSRect(x: 0, y: incomingY, width: incoming.frame.width, height: incoming.frame.height)
+        let leavingBox = NSRect(x: -travel * distance, y: outgoingY, width: outgoing.frame.width, height: outgoing.frame.height)
+
+        // Commit the from-pose before the animation. Setting alpha 0 and animating it to 1 in one
+        // uncommitted turn collapses both writes, and the page stays transparent.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        incoming.frame = incomingBox
+        incoming.alphaValue = 0
+        incoming.allowsHits = true
+        outgoing.allowsHits = false
+        CATransaction.commit()
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = SettingsPageMotion.timingFunction
+            context.allowsImplicitAnimation = false
+            if !reduce, let window, let resized, abs(window.frame.height - resized.height) > 0.5 {
+                window.animator().setFrame(resized, display: false)
+            }
+            incoming.animator().alphaValue = 1
+            incoming.animator().frame = arrivedBox
+            outgoing.animator().alphaValue = 0
+            outgoing.animator().frame = leavingBox
+        }, completionHandler: { [weak self] in
+            self?.commit(token)
+        })
+
+        if reduce, let window, let resized {
+            window.setFrame(resized, display: true, animate: false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak self] in
+            self?.commit(token)
+        }
+    }
+
+    @MainActor
+    private func buildPages(timer: PomodoroTimer) {
+        // Images first, so the Themes host's first layout never builds a live clock.
+        ThemePreviewCache.prepare(timer: timer)
+        let width: CGFloat = 480
+        for candidate in SettingsView.Page.allCases {
+            let host = SettingsPageHost(rootView: AnyView(SettingsPageContent(page: candidate).environment(timer)))
+            host.safeAreaRegions = []
+            host.autoresizingMask = []
+            host.wantsLayer = true
+            // Alpha and window-resize passes must not redraw the page. SwiftUI still updates on a real change.
+            host.layerContentsRedrawPolicy = .onSetNeedsDisplay
+            pageHeights[candidate] = measuredBodyHeight(host, width: width)
+            hosts[candidate] = host
+            shelf.addSubview(host)
+        }
+        applyPageFrames(width: width)
+        for candidate in SettingsView.Page.allCases {
+            place(candidate, x: 0, alpha: candidate == .general ? 1 : 0, hits: candidate == .general)
+        }
+    }
+
+    /// `fittingSize` while the host still tracks its SwiftUI ideal size. Empty sizing options
+    /// afterwards, so the view does not resize itself during the fade. NSHostingView has no sizeThatFits.
+    private func measuredBodyHeight(_ host: SettingsPageHost, width: CGFloat) -> CGFloat {
+        host.sizingOptions = [.intrinsicContentSize]
+        host.frame.size.width = width
+        host.layoutSubtreeIfNeeded()
+        let fitted = host.fittingSize.height
+        host.sizingOptions = []
+        return fitted.isFinite && fitted > 1 ? ceil(fitted) : 320
+    }
+
+    /// Themes shows inside General's height and scrolls. Pages sit at the top of the shelf (higher y).
+    private func applyPageFrames(width: CGFloat) {
+        let general = pageHeights[.general] ?? 320
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            let viewport = candidate == .themes ? general : (pageHeights[candidate] ?? general)
+            let y = max(0, general - viewport)
+            host.frame = NSRect(x: host.frame.origin.x, y: y, width: width, height: viewport)
+        }
+    }
+
+    private func place(_ candidate: SettingsView.Page, x: CGFloat, alpha: CGFloat, hits: Bool) {
+        guard let host = hosts[candidate] else { return }
+        host.frame.origin.x = x
+        host.alphaValue = alpha
+        host.allowsHits = hits
+    }
+
+    /// Top edge stays put. Nil when the window is missing or the frame would not be finite.
+    private func frameByChangingHeight(to height: CGFloat) -> NSRect? {
+        guard let window else { return nil }
+        var frame = window.frame
+        let width = max(frame.size.width.isFinite ? frame.size.width : 0, 480)
+        let oldHeight = frame.size.height.isFinite ? frame.size.height : height
+        frame.size = NSSize(width: width, height: height)
+        frame.origin.y += oldHeight - height
+        guard frame.origin.x.isFinite, frame.origin.y.isFinite else { return nil }
+        return frame
+    }
+
+    private func commit(_ token: Int) {
+        guard token == motionToken, let incoming = hosts[page] else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        incoming.alphaValue = 1
+        incoming.frame.origin.x = 0
+        incoming.allowsHits = true
+        for candidate in SettingsView.Page.allCases where candidate != page {
+            place(candidate, x: 0, alpha: 0, hits: false)
+        }
+        CATransaction.commit()
+    }
+}
+
+/// Static page used by the off-screen snapshot tool. The live window uses `SettingsPager`.
 struct SettingsView: View {
     enum Page: String, CaseIterable, Identifiable {
         case general = "General", sounds = "Sounds", themes = "Themes"
         var id: String { rawValue }
+        var index: Int {
+            switch self {
+            case .general: return 0
+            case .sounds: return 1
+            case .themes: return 2
+            }
+        }
     }
 
-    @State private var page: Page
-    /// System light/dark, copied from this window's AppKit appearance. Not the timer theme.
-    /// Nil until the window exists, so a snapshot can force aqua or darkAqua before SwiftUI locks a scheme.
-    @State private var systemScheme: ColorScheme?
+    var page: Page
+    /// Constant gap under the traffic lights.
+    var topInset: CGFloat
+    /// Live window fills the frame. Measurement uses the page's own height.
+    var fillsWindow: Bool
 
-    /// `systemScheme` is nil for snapshots, which pin the window themselves and then
-    /// let `SettingsSchemeMirror` copy that appearance. The real window passes the
-    /// system scheme so the first frame is already locked.
-    init(page: Page = .general, systemScheme: ColorScheme? = nil) {
-        _page = State(initialValue: page)
-        _systemScheme = State(initialValue: systemScheme)
+    init(page: Page = .general, topInset: CGFloat = 0, fillsWindow: Bool = true) {
+        self.page = page
+        self.topInset = topInset
+        self.fillsWindow = fillsWindow
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageTabs(selection: $page)
+            PageTabs(selection: page) { _ in }
                 .padding(.horizontal, 20)
-                .padding(.top, 6) // just under the title bar
-                .padding(.bottom, 8) // scrolled content (Themes) never butts against the tabs
+                .padding(.top, 6)
+                .padding(.bottom, 8)
 
-            switch page {
-            case .general: SettingsForm { GeneralSection(); TimerSection() }
-            case .sounds: SettingsForm { VolumeSection(); ChimeSection() }
-            case .themes: ThemeSettings()
-            }
+            SettingsPageContent(page: page)
+                .frame(maxWidth: .infinity, maxHeight: fillsWindow ? .infinity : nil, alignment: .top)
         }
-        // Height follows the main window (set by AppDelegate.showSettings); pages scroll if it's short.
-        .frame(width: 480)
-        .frame(minHeight: 392, maxHeight: .infinity)
-        // System control background (light gray / near-black), including under the transparent title bar.
-        // Not Theme.panel and not a fixed white — Settings follows macOS Appearance, like System Settings.
+        .frame(width: 480, alignment: .top)
+        .padding(.top, topInset)
+        .ignoresSafeArea()
         .background(Color(nsColor: .controlBackgroundColor).ignoresSafeArea())
-        // Concrete scheme matching the window. A light timer theme must not leave this nil:
-        // SwiftUI would keep system-dark labels on a light page (white on white).
-        .preferredColorScheme(systemScheme)
-        .background(SettingsSchemeMirror(scheme: $systemScheme))
+        .modifier(SystemSettingsScheme())
     }
+}
+
+/// "100%" in the body font. The old 34pt frame was narrower than this, so the percent wrapped.
+enum OpacityReadout {
+    static let sliderWidth: CGFloat = 96
+    static let width: CGFloat = {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        return ceil(("100%" as NSString).size(withAttributes: [.font: font]).width) + 6
+    }()
 }
 
 /// Tabs in a light track; the selected one fills with the accent color, like System Settings.
 private struct PageTabs: View {
-    @Binding var selection: SettingsView.Page
+    var selection: SettingsView.Page
+    var onSelect: (SettingsView.Page) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let pages = SettingsView.Page.allCases
         HStack(spacing: 0) {
-            ForEach(Array(pages.enumerated()), id: \.element) { i, page in
+            ForEach(pages) { page in
                 let selected = page == selection
-                // Hairline between two unselected tabs only.
-                if i > 0 {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.15))
-                        .frame(width: 1, height: 14)
-                        .opacity(selected || pages[i - 1] == selection ? 0 : 1)
-                }
-                Button { selection = page } label: {
+                Button {
+                    guard page != selection else { return }
+                    onSelect(page)
+                } label: {
                     Text(page.rawValue)
                         .font(.system(size: 13))
                         .foregroundStyle(selected ? Color.white : Color.primary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(selected ? Color.accentColor : .clear)
-                        )
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .frame(height: 24)
+        .background { tabChrome(pages: pages) }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .animation(SettingsPageMotion.animation(reduceMotion: reduceMotion), value: selection)
+    }
+
+    /// Sliding accent pill and the hairlines behind it. The control itself does not move.
+    private func tabChrome(pages: [SettingsView.Page]) -> some View {
+        GeometryReader { geo in
+            let segment = geo.size.width / CGFloat(pages.count)
+            ZStack(alignment: .leading) {
+                ForEach(1..<pages.count, id: \.self) { i in
+                    let covered = pages[i - 1] == selection || pages[i] == selection
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.15))
+                        .frame(width: 1, height: 14)
+                        .opacity(covered ? 0 : 1)
+                        .frame(maxHeight: .infinity)
+                        .offset(x: segment * CGFloat(i) - 0.5)
+                }
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.accentColor)
+                    .frame(width: segment, height: geo.size.height)
+                    .offset(x: segment * CGFloat(selection.index))
+            }
+        }
     }
 }
 
@@ -123,14 +503,21 @@ private struct GeneralSection: View {
             }
             LabeledContent {
                 HStack(spacing: 8) {
-                    Slider(value: Binding(get: { floatOpacity }, set: { floatOpacity = ($0 * 10).rounded() / 10 }),
-                           in: 0.2...1, step: 0.1)
-                        .frame(width: 130)
-                    Text("\(Int((floatOpacity * 100).rounded()))%").monospacedDigit().frame(width: 34, alignment: .trailing)
+                    Slider(value: Binding(
+                        get: { Pref.snappedFloatOpacity(floatOpacity) },
+                        set: { floatOpacity = Pref.snappedFloatOpacity($0) }
+                    ), in: 0.2...1, step: 0.4)
+                        .frame(width: OpacityReadout.sliderWidth)
+                    Text("\(Int((Pref.snappedFloatOpacity(floatOpacity) * 100).rounded()))%")
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .frame(width: OpacityReadout.width, alignment: .trailing)
                 }
             } label: {
                 Label("Opacity while floating", systemImage: "circle.lefthalf.filled")
                 Text("Back to solid when you hover over it.")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .disabled(floatOnTop == "never")
             Picker(selection: $miniStyle) {
@@ -278,6 +665,56 @@ private struct ChimeSection: View {
     }
 }
 
+/// One still image per theme, drawn when the settings window is created. The page shows these,
+/// not a live `DeviceView`, so opening Themes does not build the clocks again.
+/// `ImageRenderer` and `GenieAnimator.snapshotView` are main-actor.
+@MainActor
+private enum ThemePreviewCache {
+    static let renderWidth: CGFloat = 320
+    private static var images: [String: NSImage] = [:]
+
+    static func image(for theme: Theme) -> NSImage? { images[theme.id] }
+
+    static func prepare(timer: PomodoroTimer) {
+        guard images.isEmpty else { return }
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        for theme in Theme.all {
+            let content = DeviceView(theme: theme)
+                .environment(\.isThemePreview, true)
+                .environment(\.colorScheme, theme.isDark ? .dark : .light)
+                .environment(timer)
+                .frame(width: renderWidth)
+            if let image = render(content, scale: scale) {
+                images[theme.id] = image
+            }
+        }
+    }
+
+    private static func render<V: View>(_ content: V, scale: CGFloat) -> NSImage? {
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = scale
+        renderer.proposedSize = ProposedViewSize(width: renderWidth, height: nil)
+        if let image = renderer.nsImage, image.size.width > 1, image.size.height > 1 {
+            return image
+        }
+        let host = NSHostingView(rootView: content)
+        host.frame.size.width = renderWidth
+        host.sizingOptions = [.intrinsicContentSize]
+        host.layoutSubtreeIfNeeded()
+        let fitted = host.fittingSize
+        let height = fitted.height > 1 ? ceil(fitted.height) : 250
+        host.frame = NSRect(x: 0, y: 0, width: renderWidth, height: height)
+        host.sizingOptions = []
+        host.wantsLayer = true
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        host.displayIgnoringOpacity(host.bounds)
+        guard let cg = GenieAnimator.snapshotView(host, scale: scale) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: renderWidth, height: height))
+    }
+}
+
 /// Still, scaled-down previews of every theme ("12:30" + theme name); click to apply.
 private struct ThemeSettings: View {
     @AppStorage(Pref.theme) private var themeID = "midnight"
@@ -286,45 +723,76 @@ private struct ThemeSettings: View {
     private let previewSize = CGSize(width: 320, height: 250)
 
     var body: some View {
+        let themes = Theme.all
         ScrollView {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 18) {
-                ForEach(Theme.all) { theme in
-                    VStack(alignment: .leading, spacing: 8) {
-                        // Just the device on the window background; a ring marks the selected one.
-                        DeviceView(theme: theme)
-                            .environment(\.isThemePreview, true)
-                            .environment(\.colorScheme, theme.isDark ? .dark : .light)
-                            .frame(width: previewSize.width)
-                            .scaleEffect(scale)
-                            .frame(width: previewSize.width * scale, height: previewSize.height * scale)
-                            .padding(5)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Color.accentColor, lineWidth: 3)
-                                    .opacity(themeID == theme.id ? 1 : 0)
-                            )
-                            .allowsHitTesting(false)
-
-                        HStack(spacing: 6) {
-                            Text(theme.name).font(.system(size: 13, weight: .medium))
-                            Image(systemName: theme.isDark ? "moon.fill" : "sun.max")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+            VStack(spacing: 18) {
+                ForEach(Array(stride(from: 0, to: themes.count, by: 2)), id: \.self) { index in
+                    HStack(alignment: .top, spacing: 16) {
+                        cell(themes[index])
+                        if index + 1 < themes.count {
+                            cell(themes[index + 1])
+                        } else {
+                            Color.clear.frame(maxWidth: .infinity)
                         }
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        themeID = theme.id
                     }
                 }
             }
             .padding(20)
         }
     }
+
+    /// The device is a cached image. The ring is the only thing that changes when the selection does.
+    private func cell(_ theme: Theme) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if let image = ThemePreviewCache.image(for: theme) {
+                    Image(nsImage: image)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: previewSize.width)
+            .scaleEffect(scale)
+            .frame(width: previewSize.width * scale, height: previewSize.height * scale)
+            .padding(5)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .opacity(themeID == theme.id ? 1 : 0)
+            )
+            .allowsHitTesting(false)
+
+            HStack(spacing: 6) {
+                Text(theme.name).font(.system(size: 13, weight: .medium))
+                Image(systemName: theme.isDark ? "moon.fill" : "sun.max")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { themeID = theme.id }
+    }
 }
 
-/// Size of the Settings window. Anything under 100pt on an edge is the collapsed
-/// 0×0 window and is recentered; a visible window keeps its top edge.
+/// Settings follows macOS Appearance, not the timer theme. The main window locks
+/// `.preferredColorScheme`; without this pin, a light theme leaves Settings on a white
+/// page while its labels stay system-dark.
+private struct SystemSettingsScheme: ViewModifier {
+    @State private var scheme: ColorScheme?
+
+    init() {
+        let initial = SettingsChrome.colorScheme(matching: NSApp.effectiveAppearance)
+        _scheme = State(initialValue: initial)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .preferredColorScheme(scheme)
+            .background(SettingsSchemeMirror(scheme: $scheme))
+    }
+}
+
 enum SettingsWindowSize {
     static let width: CGFloat = 480
     static let minimumHeight: CGFloat = 392
@@ -351,15 +819,7 @@ enum SettingsWindowSize {
     }
 }
 
-/// System appearance for the Settings window — the same idea as System Settings.
-///
-/// The main window locks `.preferredColorScheme` to the timer theme. A Settings
-/// window left appearance-unowned then inherits that (a light theme → a white
-/// `controlBackgroundColor`) while its labels stay on the system scheme
-/// (Dark → white `Color.primary`). Pinning both the NSWindow and SwiftUI to
-/// aqua / darkAqua, including Increased Contrast, keeps them on one scheme.
 enum SettingsChrome {
-    /// Aqua vs Dark Aqua, with Increased Contrast when the user asked for it.
     static func interfaceName(dark: Bool, increaseContrast: Bool) -> NSAppearance.Name {
         switch (dark, increaseContrast) {
         case (true, true): .accessibilityHighContrastDarkAqua
@@ -373,7 +833,6 @@ enum SettingsChrome {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    /// Closest standard interface name, so a pinned window can be compared next time.
     static func resolvedName(of appearance: NSAppearance) -> NSAppearance.Name? {
         appearance.bestMatch(from: [
             .accessibilityHighContrastDarkAqua,
@@ -394,10 +853,8 @@ enum SettingsChrome {
         isDark(appearance) ? .dark : .light
     }
 
-    /// System Settings' interface, not the timer theme.
-    /// `effectiveAppearance` is that interface while `NSApp.appearance` is unset.
-    /// A theme lock on the app object would make it lie, so then read
-    /// `AppleInterfaceStyle` (Dark, or absent for light) instead.
+    /// `effectiveAppearance` is the system interface while `NSApp.appearance` is unset.
+    /// A theme lock on the app object would make it lie, so then read `AppleInterfaceStyle`.
     @MainActor
     static func systemIsDark() -> Bool {
         if NSApp.appearance == nil {
@@ -417,7 +874,6 @@ enum SettingsChrome {
 
     /// Point `window` at the system interface. `force` re-applies it even when the
     /// name already matches, so a theme change can't quietly replace the pin.
-    /// Returns the interface name that was requested.
     @MainActor
     @discardableResult
     static func pin(_ window: NSWindow, force: Bool = false) -> NSAppearance.Name {
@@ -426,8 +882,6 @@ enum SettingsChrome {
         if !force, current == name { return name }
         if let appearance = NSAppearance(named: name) {
             window.appearance = appearance
-            // Catalog color: AppKit re-resolves it for the appearance above, including
-            // the strip behind the transparent title bar. Not a fixed white.
             window.backgroundColor = .controlBackgroundColor
         }
         return name
@@ -465,10 +919,7 @@ private struct SettingsSchemeMirror: NSViewRepresentable {
             publish()
         }
 
-        /// Next turn, so a state write during the hosting view's first layout isn't dropped.
         func publish() {
-            // The window pin is the source of truth. A child view's effective
-            // appearance can still be the timer theme; don't copy that back.
             guard let window else { return }
             let appearance = window.appearance ?? window.effectiveAppearance
             let next = SettingsChrome.colorScheme(matching: appearance)

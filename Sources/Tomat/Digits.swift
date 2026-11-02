@@ -29,6 +29,8 @@ struct DotMatrixText: View {
     let text: String
     var pitch: CGFloat = 5.5
     var color: Color
+    /// Lit-dot diameter as a fraction of `pitch`. The device face uses 0.62.
+    var dotScale: CGFloat = 0.62
     /// Square pixels and no unlit dots: a crisp pixel font instead of an LED panel.
     var pixel = false
 
@@ -70,7 +72,7 @@ struct DotMatrixText: View {
         let grid = rows
         let cols = grid.first?.count ?? 0
         Canvas { ctx, _ in
-            let d = pixel ? pitch : pitch * 0.62
+            let d = pixel ? pitch : pitch * dotScale
             for (r, row) in grid.enumerated() {
                 for (c, on) in row.enumerated() {
                     let rect = CGRect(
@@ -95,6 +97,10 @@ struct SegmentText: View {
     let text: String
     let height: CGFloat
     let color: Color
+    /// Faint unlit segments. The device LCD keeps them; the side tab turns them off.
+    var showsGhosts = true
+    /// The device LCD shears slightly. The side tab stays upright so both rows share a center.
+    var slanted = true
 
     //  a
     // f b
@@ -141,14 +147,18 @@ struct SegmentText: View {
                     ("c", CGRect(x: x + w - t, y: half + t * 0.3, width: t, height: half - t * 0.9)),
                 ]
                 for (name, rect) in segments {
+                    let on = lit.contains(name)
+                    if !on && !showsGhosts { continue }
                     let path = Path(roundedRect: rect, cornerRadius: t * 0.35)
-                    ctx.fill(path, with: .color(lit.contains(name) ? color : color.opacity(0.07)))
+                    ctx.fill(path, with: .color(on ? color : color.opacity(0.07)))
                 }
                 x += w + gap
             }
         }
         .frame(width: totalWidth, height: height)
-        .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.08, d: 1, tx: height * 0.04, ty: 0))
+        .transformEffect(slanted
+            ? CGAffineTransform(a: 1, b: 0, c: -0.08, d: 1, tx: height * 0.04, ty: 0)
+            : .identity)
     }
 }
 

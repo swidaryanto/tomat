@@ -124,7 +124,7 @@ extension Snapshot {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (appearance, suffix) in [(NSAppearance.Name.aqua, ""), (.darkAqua, "-dark")] {
         for page in SettingsView.Page.allCases {
-            let host = NSHostingView(rootView: SettingsView(page: page).environment(PomodoroTimer.shared))
+            let host = NSHostingView(rootView: SettingsView(page: page, fillsWindow: false).environment(PomodoroTimer.shared))
             let size = host.fittingSize
             let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: size.width, height: size.height),
                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
