@@ -346,7 +346,7 @@ struct SideTabStyle {
 
     enum Marks {
         case text
-        /// LED dot-matrix. `pitch` is the dot spacing; the glow is the same amber as the dots.
+        /// LED dot-matrix. `pitch` is the dot spacing; the glow matches the dots.
         case matrix(pitch: CGFloat, glow: Color)
         case segments
     }
@@ -371,11 +371,12 @@ struct SideTabStyle {
     static let digitRowSpacing: CGFloat = 2
     /// Space between the bottom of the digit block and the progress line or radio dial.
     static let meterGap: CGFloat = 3
-    /// Amber LED dots. About the size of the 11pt digits: 1.3pt pitch, seven rows, smaller dots.
+    /// LED dots. About the size of the 11pt digits: 1.3pt pitch, seven rows, smaller dots.
     static let ledPitch: CGFloat = 1.3
     /// Lit-dot diameter as a fraction of `ledPitch`. Smaller than the device face (0.62).
     static let ledDotScale: CGFloat = 0.45
-    static let ledAmber = Color(red: 1, green: 138.0 / 255, blue: 42.0 / 255) // #FF8A2A
+    /// Side tab only. The device face stays amber; the tab's digits and line are white.
+    static let ledInk = Color.white
     static let radioNeedle = Color(red: 200.0 / 255, green: 48.0 / 255, blue: 42.0 / 255) // #C8302A
 
     static func make(_ theme: Theme) -> SideTabStyle {
@@ -396,9 +397,9 @@ struct SideTabStyle {
             )
         case "led":
             return SideTabStyle(
-                body: theme.frame, digits: Self.ledAmber,
+                body: theme.frame, digits: Self.ledInk,
                 chrome: .screen(inset: screenInset, screen: theme.screen, stroke: nil, recessed: true),
-                marks: .matrix(pitch: ledPitch, glow: ledAmber), meter: .line(ledAmber)
+                marks: .matrix(pitch: ledPitch, glow: ledInk), meter: .line(ledInk)
             )
         case "radio":
             return SideTabStyle(
