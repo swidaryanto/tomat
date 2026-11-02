@@ -59,6 +59,7 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.25), value: layout)
         // A background (not a ZStack layer) so the timer-only window can size to its content.
         .background(theme.panel.ignoresSafeArea()) // also behind the transparent title bar
+        // Timer chrome only. Settings does not inherit this — it pins itself to macOS Appearance.
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .contextMenu { WindowMenuItems(opacity: true) } // right-click anywhere (task rows have their own)
     }
@@ -205,7 +206,7 @@ private struct WindowMenuItems: View {
     @Environment(PomodoroTimer.self) private var timer
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
-    @AppStorage(Pref.miniStyle) private var miniStyle = "device"
+    @AppStorage(Pref.miniStyle) private var miniStyle = Pref.MiniStyle.device
     var opacity = false
 
     var body: some View {
@@ -215,14 +216,18 @@ private struct WindowMenuItems: View {
         Button("Long Break") { timer.select(.longBreak) }
         Divider()
         if opacity {
-            Picker("Opacity", selection: $floatOpacity) {
-                ForEach([1.0, 0.8, 0.6, 0.4, 0.2], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
+            Picker("Opacity", selection: Binding(
+                get: { Pref.snappedFloatOpacity(floatOpacity) },
+                set: { floatOpacity = Pref.snappedFloatOpacity($0) }
+            )) {
+                ForEach(Pref.floatOpacityStops.reversed(), id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
             }
             .pickerStyle(.menu)
             .disabled(floatOnTop == "never") // only applies while the window floats
             Picker("Mini Strip", selection: $miniStyle) {
-                Text("Device").tag("device")
-                Text("Minimal").tag("minimal")
+                Text("Device").tag(Pref.MiniStyle.device)
+                Text("Minimal").tag(Pref.MiniStyle.minimal)
+                Text("Side tab").tag(Pref.MiniStyle.sideTab)
             }
             .pickerStyle(.menu)
             Divider()
