@@ -326,6 +326,33 @@ private struct ThemeSettings: View {
     }
 }
 
+/// Size of the Settings window. The hosting controller's preferred size is 0×0
+/// until SwiftUI lays out, and installing it adopts that size — which left the
+/// window stuck at 0×0 because it is created once and then reused.
+enum SettingsWindowSize {
+    static let width: CGFloat = 480
+    static let minimumHeight: CGFloat = 392
+
+    struct Placement: Equatable {
+        var size: CGSize
+        /// A collapsed window has no meaningful top edge, so center it.
+        var recenter: Bool
+    }
+
+    static func isCollapsed(_ size: CGSize) -> Bool {
+        size.width < 1 || size.height < 1
+    }
+
+    /// 480pt wide, as tall as the main window (at least `minimumHeight`).
+    /// A 0×0 window is recentered; a visible one keeps its top edge.
+    static func placement(current: CGSize, mainHeight: CGFloat) -> Placement {
+        let collapsed = isCollapsed(current)
+        let height = max(mainHeight, minimumHeight)
+        let width = collapsed ? Self.width : max(current.width, Self.width)
+        return Placement(size: CGSize(width: width, height: height), recenter: collapsed)
+    }
+}
+
 /// System appearance for the Settings window — the same idea as System Settings.
 ///
 /// The main window locks `.preferredColorScheme` to the timer theme. A Settings

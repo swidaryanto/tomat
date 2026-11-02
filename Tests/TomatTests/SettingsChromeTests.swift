@@ -18,6 +18,28 @@ final class SettingsChromeTests: XCTestCase {
         XCTAssertEqual(SettingsChrome.colorScheme(interface: .accessibilityHighContrastAqua), .light)
     }
 
+    func testCollapsedSettingsWindowIsGivenAVisibleSize() {
+        let place = SettingsWindowSize.placement(current: .zero, mainHeight: 545)
+        XCTAssertEqual(place.size, CGSize(width: 480, height: 545))
+        XCTAssertTrue(place.recenter)
+        let flat = SettingsWindowSize.placement(current: CGSize(width: 480, height: 0), mainHeight: 545)
+        XCTAssertTrue(flat.recenter)
+        XCTAssertGreaterThan(flat.size.width, 0)
+        XCTAssertGreaterThan(flat.size.height, 0)
+    }
+
+    func testVisibleSettingsWindowKeepsItsWidthAndMatchesTheMainHeight() {
+        let place = SettingsWindowSize.placement(current: CGSize(width: 480, height: 392), mainHeight: 545)
+        XCTAssertEqual(place.size, CGSize(width: 480, height: 545))
+        XCTAssertFalse(place.recenter)
+    }
+
+    func testShortMainWindowStillMeetsTheMinimumHeight() {
+        let place = SettingsWindowSize.placement(current: CGSize(width: 480, height: 400), mainHeight: 100)
+        XCTAssertEqual(place.size.height, SettingsWindowSize.minimumHeight)
+        XCTAssertFalse(place.recenter)
+    }
+
     func testNamedAppearancesReportTheSameInterface() {
         for name: NSAppearance.Name in [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
             let appearance = NSAppearance(named: name)!

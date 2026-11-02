@@ -144,8 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let interface = SettingsChrome.pin(window)
             let root = SettingsView(systemScheme: SettingsChrome.colorScheme(interface: interface))
             let controller = NSHostingController(rootView: root.environment(timer))
-            controller.sizingOptions = [] // height is set below to match the main window
+            // Empty sizing options leave preferredContentSize at zero. Assigning the
+            // controller then resizes the window to that, and a later show reuses it.
+            controller.sizingOptions = []
+            let initial = NSSize(width: SettingsWindowSize.width, height: SettingsWindowSize.minimumHeight)
+            controller.preferredContentSize = initial
+            window.contentMinSize = initial
             window.contentViewController = controller
+            window.setContentSize(initial) // after the controller, so 0×0 doesn't win
             window.center()
             settingsWindow = window
             settingsPinnedTheme = Pref.string(Pref.theme)
@@ -160,8 +166,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Titled window, transparent title bar, no content yet. Appearance is pinned by the caller.
     private func makeSettingsWindow() -> NSWindow {
+        let initial = NSSize(width: SettingsWindowSize.width, height: SettingsWindowSize.minimumHeight)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 392),
+            contentRect: NSRect(x: 0, y: 0, width: initial.width, height: initial.height),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -174,7 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.backgroundColor = .controlBackgroundColor
-        window.setContentSize(NSSize(width: 480, height: 392))
+        window.contentMinSize = initial
+        window.setContentSize(initial)
         return window
     }
 
@@ -217,12 +225,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// Settings opens as tall as the timer window, keeping its top edge where it is.
+    /// A window already stuck at 0×0 is given 480× that height and centered.
     private func matchMainWindowHeight() {
         guard let window = settingsWindow else { return }
+        let place = SettingsWindowSize.placement(current: window.frame.size, mainHeight: mainWindow.frame.height)
+        window.contentMinSize = NSSize(width: SettingsWindowSize.width, height: SettingsWindowSize.minimumHeight)
+        window.contentViewController?.preferredContentSize = place.size
+        if place.recenter {
+            window.setContentSize(place.size)
+            window.center()
+            return
+        }
         var frame = window.frame
-        let height = max(mainWindow.frame.height, 392)
-        frame.origin.y = frame.maxY - height
-        frame.size.height = height
+        let top = frame.maxY
+        frame.size = place.size
+        frame.origin.y = top - place.size.height
         window.setFrame(frame, display: true)
     }
 
