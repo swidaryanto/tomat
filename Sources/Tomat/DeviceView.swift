@@ -1023,10 +1023,10 @@ private struct GrilleStyle: ButtonStyle {
 /// its screen, digits and play key (pill, rubber, round or small) plus its speaker.
 struct MiniDevice: View {
     let theme: Theme
-    @AppStorage(Pref.miniStyle) private var miniStyle = "device"
+    @AppStorage(Pref.miniStyle) private var miniStyle = Pref.MiniStyle.device
 
     var body: some View {
-        if miniStyle == "minimal" {
+        if miniStyle == Pref.MiniStyle.minimal {
             MinimalStrip(theme: theme)
         } else {
             device

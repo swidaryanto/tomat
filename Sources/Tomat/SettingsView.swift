@@ -99,11 +99,10 @@ private struct SettingsForm<Content: View>: View {
 private struct GeneralSection: View {
     @AppStorage(Pref.hotkey) private var hotkey = HotkeyPreset.ctrlOptSpace.rawValue
     @AppStorage(Pref.menuBarTask) private var menuBarTask = true
-    @AppStorage(Pref.showSideTab) private var showSideTab = true
     @AppStorage(Pref.autoCompleteTasks) private var autoCompleteTasks = true
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
-    @AppStorage(Pref.miniStyle) private var miniStyle = "device"
+    @AppStorage(Pref.miniStyle) private var miniStyle = Pref.MiniStyle.device
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
     @State private var launchAtLoginRevision = 0
     @State private var launchAtLoginError: String?
@@ -135,17 +134,15 @@ private struct GeneralSection: View {
             }
             .disabled(floatOnTop == "never")
             Picker(selection: $miniStyle) {
-                Text("Device").tag("device")
-                Text("Minimal").tag("minimal")
+                Text("Device").tag(Pref.MiniStyle.device)
+                Text("Minimal").tag(Pref.MiniStyle.minimal)
+                Text("Side tab").tag(Pref.MiniStyle.sideTab)
             } label: {
                 Label("Mini strip", systemImage: "rectangle.compress.vertical")
-                Text("Minimal shows only the screen; pause appears on hover.")
+                Text("Minimal shows only the screen; Side tab tucks the timer on the screen edge.")
             }
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
-            }
-            Toggle(isOn: $showSideTab) {
-                Label("Show side tab", systemImage: "sidebar.right")
             }
             Toggle(isOn: $autoCompleteTasks) {
                 Label("Tick off task when its session ends", systemImage: "checkmark.circle")

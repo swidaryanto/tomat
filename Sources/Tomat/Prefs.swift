@@ -32,10 +32,23 @@ enum Pref {
     static let overtimeChime = "overtimeChime"   // "off" | "gentle" | "minute"
     static let hotkey = "hotkey"
     static let menuBarTask = "menuBarShowsTask"
-    static let showSideTab = "showSideTab"      // edge tab while a session is running or paused
+    /// Legacy toggle. Read once by `migrateSideTabPreference`, then removed. Defaulted on.
+    static let showSideTab = "showSideTab"
+    /// Set after that migration so a later Mini strip choice is not overwritten.
+    static let miniStripSideTabMigrated = "miniStripSideTabMigrated"
     static let sideTabFraction = "sideTabFraction" // 0 top … 1 bottom along the screen edge
     static let floatOnTop = "floatOnTop"         // "never" | "running" | "always"
-    static let miniStyle = "miniStyle"           // "device" | "minimal": the mini strip's look
+    static let miniStyle = "miniStyle"           // MiniStyle.device | .minimal | .sideTab
+
+    /// What the shrunk timer is. Side tab replaces the floating strip with the edge tab.
+    enum MiniStyle {
+        static let device = "device"
+        static let minimal = "minimal"
+        static let sideTab = "sideTab"
+
+        static func showsSideTab(_ style: String) -> Bool { style == sideTab }
+    }
+
     static let floatOpacity = "floatOpacity"     // 0.2–1: the window's opacity while it floats, until hovered
     static let tasks = "tasks"
     static let dailyStats = "dailyStats"     // DailyFocus for the current calendar day
@@ -54,12 +67,29 @@ enum Pref {
             overtime: true, overtimeChime: "gentle",
             hotkey: HotkeyPreset.ctrlOptSpace.rawValue,
             menuBarTask: true,
-            showSideTab: true,
+            showSideTab: true, // legacy default, so the one-time migration still sees "on"
             autoCompleteTasks: true,
             floatOnTop: "running",
             floatOpacity: 0.6,
-            miniStyle: "device",
+            miniStyle: MiniStyle.device,
         ])
+        migrateSideTabPreference(in: .standard)
+    }
+
+    /// The old Show side tab toggle defaulted on. Fold a `true` into Mini strip → Side tab once,
+    /// then drop the key so later picker changes stick.
+    static func migrateSideTabPreference(in defaults: UserDefaults) {
+        guard defaults.object(forKey: miniStripSideTabMigrated) == nil else { return }
+        if defaults.bool(forKey: showSideTab) {
+            defaults.set(MiniStyle.sideTab, forKey: miniStyle)
+        }
+        defaults.set(true, forKey: miniStripSideTabMigrated)
+        defaults.removeObject(forKey: showSideTab)
+    }
+
+    /// Edge tab is on only when Mini strip is Side tab. Device and Minimal keep the floating strip.
+    static func showsSideTab(in defaults: UserDefaults = .standard) -> Bool {
+        MiniStyle.showsSideTab(defaults.string(forKey: miniStyle) ?? MiniStyle.device)
     }
 
     static func int(_ key: String) -> Int { UserDefaults.standard.integer(forKey: key) }

@@ -206,7 +206,7 @@ private struct WindowMenuItems: View {
     @Environment(PomodoroTimer.self) private var timer
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
-    @AppStorage(Pref.miniStyle) private var miniStyle = "device"
+    @AppStorage(Pref.miniStyle) private var miniStyle = Pref.MiniStyle.device
     var opacity = false
 
     var body: some View {
@@ -222,8 +222,9 @@ private struct WindowMenuItems: View {
             .pickerStyle(.menu)
             .disabled(floatOnTop == "never") // only applies while the window floats
             Picker("Mini Strip", selection: $miniStyle) {
-                Text("Device").tag("device")
-                Text("Minimal").tag("minimal")
+                Text("Device").tag(Pref.MiniStyle.device)
+                Text("Minimal").tag(Pref.MiniStyle.minimal)
+                Text("Side tab").tag(Pref.MiniStyle.sideTab)
             }
             .pickerStyle(.menu)
             Divider()
