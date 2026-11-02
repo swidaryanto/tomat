@@ -179,8 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     /// Keep Settings on macOS Appearance (aqua / darkAqua, including Increased Contrast).
-    /// KVO covers a live flip while the window is open. The distributed notification is
-    /// delivered even when this LSUIElement app is not active. Contrast has its own notice.
+    /// KVO covers a live flip while the window is open. The distributed notification
+    /// is the same Appearance change, posted on the default center. Contrast has its own notice.
     private func watchSystemAppearance() {
         guard systemAppearanceObservation == nil else { return }
         systemAppearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
@@ -188,14 +188,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 MainActor.assumeIsolated { AppDelegate.shared?.pinSettingsAppearance() }
             }
         }
+        // Block API is forName:object:queue:using:. This SDK has no suspensionBehavior argument.
         let themeChanged = DistributedNotificationCenter.default.addObserver(
             forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
             object: nil,
-            suspensionBehavior: .deliverImmediately,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { AppDelegate.shared?.pinSettingsAppearance() }
-        }
+            queue: .main,
+            using: { _ in
+                MainActor.assumeIsolated { AppDelegate.shared?.pinSettingsAppearance() }
+            }
+        )
         let contrastChanged = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil,
