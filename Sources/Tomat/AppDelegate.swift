@@ -136,54 +136,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func showSettings() {
+        // An agent app often reports the real system appearance only once it's active.
+        NSApp.activate(ignoringOtherApps: true)
         if settingsWindow == nil {
-            let window = makeSettingsWindow()
-            // An agent app often reports the real system appearance only once it's active.
-            // Pin before SwiftUI loads, or the theme-locked main window leaks in.
-            NSApp.activate(ignoringOtherApps: true)
-            let interface = SettingsChrome.pin(window)
+            // Same construction as the main window: controller first, then
+            // NSWindow(contentViewController:). An empty window that later receives
+            // the controller collapses to 0×0 and is reused at that size.
+            let interface = SettingsChrome.systemInterfaceName()
             let root = SettingsView(systemScheme: SettingsChrome.colorScheme(interface: interface))
             let controller = NSHostingController(rootView: root.environment(timer))
-            // Empty sizing options leave preferredContentSize at zero. Assigning the
-            // controller then resizes the window to that, and a later show reuses it.
-            controller.sizingOptions = []
-            let initial = NSSize(width: SettingsWindowSize.width, height: SettingsWindowSize.minimumHeight)
-            controller.preferredContentSize = initial
-            window.contentMinSize = initial
-            window.contentViewController = controller
-            window.setContentSize(initial) // after the controller, so 0×0 doesn't win
+            controller.sizingOptions = [] // height is set below to match the main window
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Tomat Settings"
+            window.styleMask = [.titled, .closable, .fullSizeContentView]
+            window.titlebarAppearsTransparent = true // one continuous background with the page
+            // Same empty compact toolbar as the main window: traffic lights and title sit further in from the edges.
+            window.toolbar = NSToolbar(identifier: "TomatSettings")
+            window.toolbarStyle = .unifiedCompact
+            window.isMovableByWindowBackground = true
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: SettingsWindowSize.width, height: SettingsWindowSize.minimumHeight))
             window.center()
             settingsWindow = window
             settingsPinnedTheme = Pref.string(Pref.theme)
+            SettingsChrome.pin(window, force: true)
         } else {
-            NSApp.activate(ignoringOtherApps: true)
             pinSettingsAppearance()
         }
         matchMainWindowHeight()
         settingsWindow?.level = mainWindow.level // don't open behind a floating timer
         settingsWindow?.makeKeyAndOrderFront(nil)
-    }
-
-    /// Titled window, transparent title bar, no content yet. Appearance is pinned by the caller.
-    private func makeSettingsWindow() -> NSWindow {
-        let initial = NSSize(width: SettingsWindowSize.width, height: SettingsWindowSize.minimumHeight)
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: initial.width, height: initial.height),
-            styleMask: [.titled, .closable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Tomat Settings"
-        window.titlebarAppearsTransparent = true // one continuous background with the page
-        // Same empty compact toolbar as the main window: traffic lights and title sit further in from the edges.
-        window.toolbar = NSToolbar(identifier: "TomatSettings")
-        window.toolbarStyle = .unifiedCompact
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false
-        window.backgroundColor = .controlBackgroundColor
-        window.contentMinSize = initial
-        window.setContentSize(initial)
-        return window
     }
 
     /// Keep Settings on macOS Appearance (aqua / darkAqua, including Increased Contrast).
@@ -224,13 +206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         SettingsChrome.pin(settingsWindow, force: themeChanged)
     }
 
-    /// Settings opens as tall as the timer window, keeping its top edge where it is.
-    /// A window already stuck at 0×0 is given 480× that height and centered.
+    /// Settings opens as tall as the timer window and at least 480pt wide.
+    /// A window under 100pt on either edge (the 0×0 bug) is given that size and centered.
     private func matchMainWindowHeight() {
         guard let window = settingsWindow else { return }
         let place = SettingsWindowSize.placement(current: window.frame.size, mainHeight: mainWindow.frame.height)
-        window.contentMinSize = NSSize(width: SettingsWindowSize.width, height: SettingsWindowSize.minimumHeight)
-        window.contentViewController?.preferredContentSize = place.size
         if place.recenter {
             window.setContentSize(place.size)
             window.center()

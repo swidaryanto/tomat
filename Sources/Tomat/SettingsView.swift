@@ -326,12 +326,13 @@ private struct ThemeSettings: View {
     }
 }
 
-/// Size of the Settings window. The hosting controller's preferred size is 0×0
-/// until SwiftUI lays out, and installing it adopts that size — which left the
-/// window stuck at 0×0 because it is created once and then reused.
+/// Size of the Settings window. Anything under 100pt on an edge is the collapsed
+/// 0×0 window and is recentered; a visible window keeps its top edge.
 enum SettingsWindowSize {
     static let width: CGFloat = 480
     static let minimumHeight: CGFloat = 392
+    /// Below this, the frame is treated as missing (CGWindowList reported 0×0).
+    static let collapsedEdge: CGFloat = 100
 
     struct Placement: Equatable {
         var size: CGSize
@@ -340,7 +341,7 @@ enum SettingsWindowSize {
     }
 
     static func isCollapsed(_ size: CGSize) -> Bool {
-        size.width < 1 || size.height < 1
+        size.width < collapsedEdge || size.height < collapsedEdge
     }
 
     /// 480pt wide, as tall as the main window (at least `minimumHeight`).

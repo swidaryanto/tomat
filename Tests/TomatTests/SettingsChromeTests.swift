@@ -22,10 +22,9 @@ final class SettingsChromeTests: XCTestCase {
         let place = SettingsWindowSize.placement(current: .zero, mainHeight: 545)
         XCTAssertEqual(place.size, CGSize(width: 480, height: 545))
         XCTAssertTrue(place.recenter)
-        let flat = SettingsWindowSize.placement(current: CGSize(width: 480, height: 0), mainHeight: 545)
-        XCTAssertTrue(flat.recenter)
-        XCTAssertGreaterThan(flat.size.width, 0)
-        XCTAssertGreaterThan(flat.size.height, 0)
+        let tiny = SettingsWindowSize.placement(current: CGSize(width: 50, height: 50), mainHeight: 545)
+        XCTAssertTrue(tiny.recenter)
+        XCTAssertEqual(tiny.size, CGSize(width: 480, height: 545))
     }
 
     func testVisibleSettingsWindowKeepsItsWidthAndMatchesTheMainHeight() {
