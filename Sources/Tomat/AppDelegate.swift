@@ -13,6 +13,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var mainWindow: NSWindow!
     private var mainContent: NSHostingController<AnyView>!
     private var settingsWindow: NSWindow?
+    /// Theme id last time Settings was pinned. A change means re-apply the system appearance.
+    private var settingsPinnedTheme: String?
+    private var systemAppearanceObservation: NSKeyValueObservation?
+    /// Retained so the block-based appearance observers stay registered.
+    private var settingsAppearanceObservers: [NSObjectProtocol] = []
     private var sideTab: SideTabController?
     /// The mini strip was hidden because the side tab took its place.
     private var miniSuppressed = false
@@ -38,8 +43,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         watchHover()
         observeTimer()
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { AppDelegate.shared?.refreshChrome() }
+            MainActor.assumeIsolated {
+                AppDelegate.shared?.refreshChrome()
+                // After SwiftUI applies the theme lock, put Settings back on the system appearance.
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { AppDelegate.shared?.pinSettingsAppearance() }
+                }
+            }
         }
+        watchSystemAppearance()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppDelegate.shared?.sideTab?.relayout() }
         }
@@ -125,25 +137,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func showSettings() {
         if settingsWindow == nil {
-            let controller = NSHostingController(rootView: SettingsView().environment(timer))
+            let window = makeSettingsWindow()
+            // An agent app often reports the real system appearance only once it's active.
+            // Pin before SwiftUI loads, or the theme-locked main window leaks in.
+            NSApp.activate(ignoringOtherApps: true)
+            let interface = SettingsChrome.pin(window)
+            let root = SettingsView(systemScheme: SettingsChrome.colorScheme(interface: interface))
+            let controller = NSHostingController(rootView: root.environment(timer))
             controller.sizingOptions = [] // height is set below to match the main window
-            let window = NSWindow(contentViewController: controller)
-            window.title = "Tomat Settings"
-            window.styleMask = [.titled, .closable, .fullSizeContentView]
-            window.titlebarAppearsTransparent = true // one continuous background with the page
-            // Same empty compact toolbar as the main window: traffic lights and title sit further in from the edges.
-            window.toolbar = NSToolbar(identifier: "TomatSettings")
-            window.toolbarStyle = .unifiedCompact
-            window.isMovableByWindowBackground = true
-            window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 480, height: 392))
+            window.contentViewController = controller
             window.center()
             settingsWindow = window
+            settingsPinnedTheme = Pref.string(Pref.theme)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            pinSettingsAppearance()
         }
         matchMainWindowHeight()
         settingsWindow?.level = mainWindow.level // don't open behind a floating timer
-        NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Titled window, transparent title bar, no content yet. Appearance is pinned by the caller.
+    private func makeSettingsWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 392),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Tomat Settings"
+        window.titlebarAppearsTransparent = true // one continuous background with the page
+        // Same empty compact toolbar as the main window: traffic lights and title sit further in from the edges.
+        window.toolbar = NSToolbar(identifier: "TomatSettings")
+        window.toolbarStyle = .unifiedCompact
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = .controlBackgroundColor
+        window.setContentSize(NSSize(width: 480, height: 392))
+        return window
+    }
+
+    /// Keep Settings on macOS Appearance (aqua / darkAqua, including Increased Contrast).
+    /// KVO covers a live flip while the window is open. The distributed notification is
+    /// delivered even when this LSUIElement app is not active. Contrast has its own notice.
+    private func watchSystemAppearance() {
+        guard systemAppearanceObservation == nil else { return }
+        systemAppearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { AppDelegate.shared?.pinSettingsAppearance() }
+            }
+        }
+        let themeChanged = DistributedNotificationCenter.default.addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            suspensionBehavior: .deliverImmediately,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { AppDelegate.shared?.pinSettingsAppearance() }
+        }
+        let contrastChanged = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { AppDelegate.shared?.pinSettingsAppearance() }
+        }
+        settingsAppearanceObservers.append(contentsOf: [themeChanged, contrastChanged])
+    }
+
+    /// Re-pin when the timer theme changes, so Settings stays on the system appearance.
+    private func pinSettingsAppearance() {
+        guard let settingsWindow else { return }
+        let theme = Pref.string(Pref.theme)
+        let themeChanged = settingsPinnedTheme != theme
+        settingsPinnedTheme = theme
+        SettingsChrome.pin(settingsWindow, force: themeChanged)
     }
 
     /// Settings opens as tall as the timer window, keeping its top edge where it is.

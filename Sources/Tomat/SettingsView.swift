@@ -1,3 +1,4 @@
+import AppKit
 import ServiceManagement
 import SwiftUI
 
@@ -10,8 +11,17 @@ struct SettingsView: View {
     }
 
     @State private var page: Page
+    /// System light/dark, copied from this window's AppKit appearance. Not the timer theme.
+    /// Nil until the window exists, so a snapshot can force aqua or darkAqua before SwiftUI locks a scheme.
+    @State private var systemScheme: ColorScheme?
 
-    init(page: Page = .general) { _page = State(initialValue: page) }
+    /// `systemScheme` is nil for snapshots, which pin the window themselves and then
+    /// let `SettingsSchemeMirror` copy that appearance. The real window passes the
+    /// system scheme so the first frame is already locked.
+    init(page: Page = .general, systemScheme: ColorScheme? = nil) {
+        _page = State(initialValue: page)
+        _systemScheme = State(initialValue: systemScheme)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,8 +39,13 @@ struct SettingsView: View {
         // Height follows the main window (set by AppDelegate.showSettings); pages scroll if it's short.
         .frame(width: 480)
         .frame(minHeight: 392, maxHeight: .infinity)
-        // White in light mode, near-black in dark (like System Settings); the form cards sit on it in grey.
-        .background(Color(nsColor: .controlBackgroundColor))
+        // System control background (light gray / near-black), including under the transparent title bar.
+        // Not Theme.panel and not a fixed white — Settings follows macOS Appearance, like System Settings.
+        .background(Color(nsColor: .controlBackgroundColor).ignoresSafeArea())
+        // Concrete scheme matching the window. A light timer theme must not leave this nil:
+        // SwiftUI would keep system-dark labels on a light page (white on white).
+        .preferredColorScheme(systemScheme)
+        .background(SettingsSchemeMirror(scheme: $systemScheme))
     }
 }
 
@@ -307,6 +322,135 @@ private struct ThemeSettings: View {
                 }
             }
             .padding(20)
+        }
+    }
+}
+
+/// System appearance for the Settings window — the same idea as System Settings.
+///
+/// The main window locks `.preferredColorScheme` to the timer theme. A Settings
+/// window left appearance-unowned then inherits that (a light theme → a white
+/// `controlBackgroundColor`) while its labels stay on the system scheme
+/// (Dark → white `Color.primary`). Pinning both the NSWindow and SwiftUI to
+/// aqua / darkAqua, including Increased Contrast, keeps them on one scheme.
+enum SettingsChrome {
+    /// Aqua vs Dark Aqua, with Increased Contrast when the user asked for it.
+    static func interfaceName(dark: Bool, increaseContrast: Bool) -> NSAppearance.Name {
+        switch (dark, increaseContrast) {
+        case (true, true): .accessibilityHighContrastDarkAqua
+        case (true, false): .darkAqua
+        case (false, true): .accessibilityHighContrastAqua
+        case (false, false): .aqua
+        }
+    }
+
+    static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    /// Closest standard interface name, so a pinned window can be compared next time.
+    static func resolvedName(of appearance: NSAppearance) -> NSAppearance.Name? {
+        appearance.bestMatch(from: [
+            .accessibilityHighContrastDarkAqua,
+            .accessibilityHighContrastAqua,
+            .darkAqua,
+            .aqua,
+        ])
+    }
+
+    static func colorScheme(interface name: NSAppearance.Name) -> ColorScheme {
+        switch name {
+        case .darkAqua, .accessibilityHighContrastDarkAqua: .dark
+        default: .light
+        }
+    }
+
+    static func colorScheme(matching appearance: NSAppearance) -> ColorScheme {
+        isDark(appearance) ? .dark : .light
+    }
+
+    /// System Settings' interface, not the timer theme.
+    /// `effectiveAppearance` is that interface while `NSApp.appearance` is unset.
+    /// A theme lock on the app object would make it lie, so then read
+    /// `AppleInterfaceStyle` (Dark, or absent for light) instead.
+    @MainActor
+    static func systemIsDark() -> Bool {
+        if NSApp.appearance == nil {
+            return isDark(NSApp.effectiveAppearance)
+        }
+        let style = CFPreferencesCopyAppValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication) as? String
+        return style == "Dark"
+    }
+
+    @MainActor
+    static func systemInterfaceName() -> NSAppearance.Name {
+        interfaceName(
+            dark: systemIsDark(),
+            increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        )
+    }
+
+    /// Point `window` at the system interface. `force` re-applies it even when the
+    /// name already matches, so a theme change can't quietly replace the pin.
+    /// Returns the interface name that was requested.
+    @MainActor
+    @discardableResult
+    static func pin(_ window: NSWindow, force: Bool = false) -> NSAppearance.Name {
+        let name = systemInterfaceName()
+        let current = window.appearance.flatMap(resolvedName(of:))
+        if !force, current == name { return name }
+        if let appearance = NSAppearance(named: name) {
+            window.appearance = appearance
+            // Catalog color: AppKit re-resolves it for the appearance above, including
+            // the strip behind the transparent title bar. Not a fixed white.
+            window.backgroundColor = .controlBackgroundColor
+        }
+        return name
+    }
+}
+
+/// Copies the Settings window's AppKit appearance into SwiftUI's color scheme.
+/// Theme previews set their own `.environment(\.colorScheme)` on `DeviceView` only.
+private struct SettingsSchemeMirror: NSViewRepresentable {
+    @Binding var scheme: ColorScheme?
+
+    func makeNSView(context: Context) -> MirrorView {
+        let view = MirrorView()
+        view.onChange = { scheme = $0 }
+        return view
+    }
+
+    func updateNSView(_ view: MirrorView, context: Context) {
+        view.onChange = { scheme = $0 }
+    }
+
+    final class MirrorView: NSView {
+        var onChange: (ColorScheme) -> Void = { _ in }
+        private var applied: ColorScheme?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            publish()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            publish()
+        }
+
+        /// Next turn, so a state write during the hosting view's first layout isn't dropped.
+        func publish() {
+            // The window pin is the source of truth. A child view's effective
+            // appearance can still be the timer theme; don't copy that back.
+            guard let window else { return }
+            let appearance = window.appearance ?? window.effectiveAppearance
+            let next = SettingsChrome.colorScheme(matching: appearance)
+            guard next != applied else { return }
+            applied = next
+            let onChange = onChange
+            DispatchQueue.main.async { onChange(next) }
         }
     }
 }

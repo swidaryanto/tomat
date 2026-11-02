@@ -59,6 +59,7 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.25), value: layout)
         // A background (not a ZStack layer) so the timer-only window can size to its content.
         .background(theme.panel.ignoresSafeArea()) // also behind the transparent title bar
+        // Timer chrome only. Settings does not inherit this — it pins itself to macOS Appearance.
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .contextMenu { WindowMenuItems(opacity: true) } // right-click anywhere (task rows have their own)
     }
