@@ -178,6 +178,16 @@ final class SideTabChromeTests: XCTestCase {
     func testMiniTimerReturnsWhenTheSideTabIsGone() {
         XCTAssertFalse(SideTabChrome.hideMiniTimer(sideTabVisible: false, windowIsMini: true, userHeldOpen: false))
     }
+
+    func testClickOpensTheListUnlessThatListIsAlreadyUp() {
+        XCTAssertTrue(SideTabChrome.opensExpandedList(expandedListVisible: false))
+        XCTAssertFalse(SideTabChrome.opensExpandedList(expandedListVisible: true))
+    }
+
+    func testOpenedListSurvivesATickWhileTheWindowIsNotVisibleYet() {
+        XCTAssertTrue(SideTabChrome.keepsExpandedList(presentingExpandedList: true))
+        XCTAssertFalse(SideTabChrome.keepsExpandedList(presentingExpandedList: false))
+    }
 }
 
 /// Docking math: flush to the right edge, centered by default, and the saved fraction survives a new screen.

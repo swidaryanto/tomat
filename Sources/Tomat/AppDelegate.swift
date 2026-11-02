@@ -100,39 +100,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // MARK: - Windows
 
     func showMain() {
+        // The mini strip never shares the screen with the side tab. Open the task list instead.
         if SideTabVisibility.shown(preferenceOn: Pref.showsSideTab(), sessionActive: timer.isActive) {
-            miniHeldOpen = true
+            showExpandedList()
+            return
         }
         NSApp.activate(ignoringOtherApps: true)
         mainWindow.makeKeyAndOrderFront(nil)
     }
 
-    /// Side tab click: hide the device when it is on screen, otherwise open the full task list.
+    /// Side tab click (`SideTabRootView` → `toggleMainFromSideTab`): the full task list if it
+    /// isn't already up, otherwise hide that window. A visible device or mini strip is not the list.
     func toggleMainFromSideTab() {
-        guard mainWindow.isVisible else {
+        let listIsUp = presentingExpandedList && mainWindow.isVisible
+        if SideTabChrome.opensExpandedList(expandedListVisible: listIsUp) {
             showExpandedList()
-            return
+        } else {
+            dismissExpandedList()
         }
-        // A deliberate hide must not be undone by the mini-strip restore on the next tick.
-        // Hide first, then drop the forced list layout, so the window does not flash the mini strip.
-        miniHeldOpen = false
-        miniSuppressed = false
-        presentingExpandedList = false
-        mainWindow.orderOut(nil)
-        WindowLayout.forced = nil
     }
 
-    /// Clock, controls, and the TASKS list at the list window's size, not the floating mini strip.
+    /// Clock, controls, and the TASKS list, not the floating device. The frame is applied after the
+    /// window is on screen: setting it while ordered out is discarded in favor of the autosaved mini frame.
     private func showExpandedList() {
         presentingExpandedList = true
         miniHeldOpen = true
         miniSuppressed = false
         WindowLayout.forced = .tasks
-        applyLayout(animate: false)
         mainWindow.level = .normal
         mainWindow.alphaValue = 1
         NSApp.activate(ignoringOtherApps: true)
         mainWindow.makeKeyAndOrderFront(nil)
+        // Hidden setFrame is dropped when a frame autosave name is set. Pin the list size once visible.
+        applyLayout(animate: false)
+        mainWindow.level = .normal
+        mainWindow.alphaValue = 1
+    }
+
+    /// Hide the window and let focus mode own the frame again. Does not order it back in.
+    private func dismissExpandedList() {
+        releaseExpandedList()
+        mainWindow.orderOut(nil)
+    }
+
+    private func releaseExpandedList() {
+        presentingExpandedList = false
+        miniHeldOpen = false
+        miniSuppressed = false
+        if WindowLayout.forced != nil { WindowLayout.forced = nil }
     }
 
     func showSettings() {
@@ -367,10 +382,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         updateMiniState()
     }
 
+    /// Red button. orderOut (side tab, menu bar) does not come through here.
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        releaseExpandedList()
+    }
+
     /// Mini strip when the focus window is shorter than the full device; it hides the
     /// traffic lights so the strip is all you see (they come back when it grows).
+    /// The side-tab task list is never that strip, even for a frame before the resize lands.
     private func updateMiniState() {
-        let mini = WindowLayout.current == .focus && mainWindow.frame.height < timerNaturalSize.height - 0.5
+        let mini = !presentingExpandedList
+            && WindowLayout.current == .focus
+            && mainWindow.frame.height < timerNaturalSize.height - 0.5
         guard WindowState.shared.isMini != mini else { return }
         WindowState.shared.isMini = mini
         // The strip has no title bar (its buttons are hidden): cancel the title bar's inset so
@@ -457,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return
         }
         if mainWindow.isVisible && mainWindow.isKeyWindow {
-            mainWindow.orderOut(nil)
+            dismissExpandedList()
         } else {
             showMain()
         }
@@ -492,10 +516,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func refreshChrome() {
-        // Once that window is gone, focus mode and floating can apply again.
-        if presentingExpandedList && !mainWindow.isVisible {
-            presentingExpandedList = false
-            WindowLayout.forced = nil
+        // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
+        let tabVisible = SideTabVisibility.shown(preferenceOn: Pref.showsSideTab(), sessionActive: timer.isActive)
+        // Don't key this off isVisible. The click sets the list before (and while) the window
+        // is ordered in; a "not visible" check here used to drop the list on the next tick
+        // and the autosaved mini strip came back.
+        if presentingExpandedList && !tabVisible {
+            releaseExpandedList()
+        } else if SideTabChrome.keepsExpandedList(presentingExpandedList: presentingExpandedList) {
+            let tasks: WindowLayout? = .tasks
+            if WindowLayout.forced != tasks { WindowLayout.forced = .tasks }
         }
         updateStatusButton()
         applyLayoutIfChanged() // focus mode: fold the list away while a focus session runs
@@ -505,8 +535,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.level = floating ? .floating : .normal
         mainWindow.backgroundColor = NSColor(Theme.named(Pref.string(Pref.theme)).panel)
         applyOpacity()
-        // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
-        let tabVisible = SideTabVisibility.shown(preferenceOn: Pref.showsSideTab(), sessionActive: timer.isActive)
         sideTab?.sync(sessionActive: timer.isActive)
         syncMiniTimer(sideTabVisible: tabVisible)
     }
@@ -515,6 +543,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// the session, puts the strip back the way it was.
     private func syncMiniTimer(sideTabVisible: Bool) {
         if !sideTabVisible { miniHeldOpen = false }
+        // The opened task list stays put across ticks, even if the frame is still the strip's for a moment.
+        if presentingExpandedList {
+            miniSuppressed = false
+            return
+        }
         let hide = SideTabChrome.hideMiniTimer(
             sideTabVisible: sideTabVisible,
             windowIsMini: WindowState.shared.isMini,
