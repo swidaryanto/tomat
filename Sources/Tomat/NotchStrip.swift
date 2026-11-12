@@ -137,7 +137,10 @@ struct NotchStripFace: View {
     @State private var hovering = false
 
     private var clock: some View {
-        ClockText(text: time, digits: digits, size: digits == .dots ? 15 : 12, color: .white)
+        Text(time)
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     var body: some View {
@@ -166,7 +169,7 @@ struct NotchStripFace: View {
         .opacity(hovering ? 1 : opacity)
         .onHover { hovering = $0 }
         .contentShape(NotchStripShape())
-        .onTapGesture { AppDelegate.shared?.showMain() }
+        .onTapGesture { AppDelegate.shared?.toggleMainFromNotch() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title.isEmpty ? time : "\(title), \(time)")
     }
@@ -180,7 +183,7 @@ struct NotchStripView: View {
 
     var body: some View {
         NotchStripFace(
-            title: timer.label,
+            title: timer.label.isEmpty ? "Task" : timer.label,
             time: NotchStripClock.text(
                 remaining: timer.remaining,
                 overtime: timer.overtime,

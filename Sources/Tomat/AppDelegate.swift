@@ -139,6 +139,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mainWindow.makeKeyAndOrderFront(nil)
     }
 
+    /// Notch click: the full main window (clock, controls, tasks), never the shrunk device. Click again hides it.
+    func toggleMainFromNotch() {
+        guard geniePhase == .idle else { return }
+        if mainWindow.isVisible, presentingExpandedList {
+            releaseExpandedList()
+            mainWindow.orderOut(nil)
+            return
+        }
+        holdListOpen()
+        updateMiniState()
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+    }
+
     /// Side tab click: the full task list if it isn't already up, otherwise hide that window.
     /// Clicks during the genie are ignored so a second effect can't start on top of the first.
     func toggleMainFromSideTab() {
