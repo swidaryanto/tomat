@@ -1,0 +1,14 @@
+Sources/Tomat/NotchStrip.swift
+  h_ff5c9f230e2674 295,304-306,309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "def857eb86bdace1ef111538b4804f3b59ad77f4",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
