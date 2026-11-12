@@ -1,0 +1,240 @@
+import AppKit
+import SwiftUI
+
+/// Black strip centered on the top edge of the screen that carries the menu bar.
+/// 185×34pt. The top corners flare out by a 6pt quarter circle (the MacBook Air notch),
+/// and the bottom corners are an 11pt radius. Both were measured off the mockup at 2×.
+enum NotchStripGeometry {
+    static let width: CGFloat = 185
+    static let height: CGFloat = 34
+    /// How far each top corner sticks out past the straight side wall, and how far down that curve runs.
+    static let topFlare: CGFloat = 6
+    /// Bottom corners. The mockup's curve fits an 11pt circle; "about 10pt" is that corner.
+    static let bottomRadius: CGFloat = 11
+    /// 10pt inside the straight walls, so the title clears the flare.
+    static let contentInset: CGFloat = topFlare + 10
+
+    /// Quarter-circle cubic. `start` and `end` are 90° apart on the circle around `center`.
+    private static let circleKappa: CGFloat = 0.5522847498307936
+
+    /// Shape coordinates: origin at the top-left, y increasing downward. Same space SwiftUI fills in.
+    static func path(in rect: CGRect) -> CGPath {
+        let radii = radii(fitting: rect)
+        let flare = radii.flare
+        let bottom = radii.bottom
+        let left = rect.minX
+        let top = rect.minY
+        let right = rect.maxX
+        let lower = rect.maxY
+
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: left, y: top))
+        path.addLine(to: CGPoint(x: right, y: top))
+        // Top-right ear. Center sits where the side wall meets the top edge, so the disk is black
+        // and the menu bar shows through the concave corner under it.
+        addQuarter(
+            path,
+            from: CGPoint(x: right, y: top),
+            to: CGPoint(x: right - flare, y: top + flare),
+            center: CGPoint(x: right - flare, y: top)
+        )
+        path.addLine(to: CGPoint(x: right - flare, y: lower - bottom))
+        addQuarter(
+            path,
+            from: CGPoint(x: right - flare, y: lower - bottom),
+            to: CGPoint(x: right - flare - bottom, y: lower),
+            center: CGPoint(x: right - flare - bottom, y: lower - bottom)
+        )
+        path.addLine(to: CGPoint(x: left + flare + bottom, y: lower))
+        addQuarter(
+            path,
+            from: CGPoint(x: left + flare + bottom, y: lower),
+            to: CGPoint(x: left + flare, y: lower - bottom),
+            center: CGPoint(x: left + flare + bottom, y: lower - bottom)
+        )
+        path.addLine(to: CGPoint(x: left + flare, y: top + flare))
+        addQuarter(
+            path,
+            from: CGPoint(x: left + flare, y: top + flare),
+            to: CGPoint(x: left, y: top),
+            center: CGPoint(x: left + flare, y: top)
+        )
+        path.closeSubpath()
+        return path
+    }
+
+    static func contains(_ point: CGPoint, in rect: CGRect) -> Bool {
+        path(in: rect).contains(point, using: .winding, transform: .identity)
+    }
+
+    /// Keep the two curves from crossing on a rect smaller than the real strip.
+    private static func radii(fitting rect: CGRect) -> (flare: CGFloat, bottom: CGFloat) {
+        let flare = min(topFlare, max(0, rect.width / 4), max(0, rect.height / 2))
+        let bottom = min(bottomRadius, max(0, (rect.width - 2 * flare) / 2), max(0, rect.height - flare))
+        return (flare, bottom)
+    }
+
+    private static func addQuarter(_ path: CGMutablePath, from start: CGPoint, to end: CGPoint, center: CGPoint) {
+        let k = circleKappa
+        let bx = end.x - center.x
+        let by = end.y - center.y
+        // Quarter turn of the radius at `end`, back along the arc.
+        let turnX = -by
+        let turnY = bx
+        path.addCurve(
+            to: end,
+            control1: CGPoint(x: start.x + k * bx, y: start.y + k * by),
+            control2: CGPoint(x: end.x - k * turnX, y: end.y - k * turnY)
+        )
+    }
+}
+
+/// AppKit screen coordinates, y up. The top edge is `screen.maxY`, not the visible frame:
+/// `visibleFrame` stops under the menu bar, and this strip sits on that bar.
+enum NotchStripPlacement {
+    static func frame(on screen: CGRect) -> CGRect {
+        CGRect(
+            x: screen.midX - NotchStripGeometry.width / 2,
+            y: screen.maxY - NotchStripGeometry.height,
+            width: NotchStripGeometry.width,
+            height: NotchStripGeometry.height
+        )
+    }
+}
+
+/// Same readout the menu bar uses: the countdown, or `+` the extra time once the session runs long.
+enum NotchStripClock {
+    static func text(remaining: TimeInterval, overtime: TimeInterval, isOvertime: Bool) -> String {
+        if isOvertime { return "+" + formatClock(overtime) }
+        return formatClock(remaining)
+    }
+}
+
+/// Above the menu bar, on every Space, including over full-screen apps. Exposé leaves it where it is.
+enum NotchStripChrome {
+    static let level = NSWindow.Level.statusBar
+    static let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
+    static let collectionBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
+    ]
+    static let isMovable = false
+    static let isMovableByWindowBackground = false
+}
+
+/// Filled silhouette. Corners are circular, not the continuous (squircle) corner a rounded rect would use.
+struct NotchStripShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(NotchStripGeometry.path(in: rect))
+    }
+}
+
+/// Task title on the left, countdown on the right. Nothing else.
+struct NotchStripFace: View {
+    var title: String
+    var time: String
+
+    var body: some View {
+        ZStack {
+            NotchStripShape().fill(Color.black)
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(time)
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, NotchStripGeometry.contentInset)
+        }
+        .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
+        .ignoresSafeArea()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title.isEmpty ? time : "\(title), \(time)")
+    }
+}
+
+/// Reads the live task name and the running clock. Idle time is the current duration.
+struct NotchStripView: View {
+    @Environment(PomodoroTimer.self) private var timer
+
+    var body: some View {
+        NotchStripFace(
+            title: timer.label,
+            time: NotchStripClock.text(
+                remaining: timer.remaining,
+                overtime: timer.overtime,
+                isOvertime: timer.isOvertime
+            )
+        )
+    }
+}
+
+/// Borderless panel. `constrainFrameRect` is what would otherwise drop it under the menu bar.
+private final class NotchPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+/// Always visible. The SwiftUI view follows `PomodoroTimer` on its own, so ticks don't come through here.
+@MainActor
+final class NotchStripController {
+    private let panel: NotchPanel
+
+    init() {
+        let initial = Self.currentFrame()
+        panel = NotchPanel(contentRect: initial, styleMask: NotchStripChrome.styleMask, backing: .buffered, defer: false)
+        // Setting the floating-panel flag rewrites the level. Do that first, then pin `.statusBar`,
+        // which is what sits above the menu bar. `.floating` would leave the strip underneath it.
+        panel.isFloatingPanel = false
+        panel.level = NotchStripChrome.level
+        panel.collectionBehavior = NotchStripChrome.collectionBehavior
+        panel.isMovable = NotchStripChrome.isMovable
+        panel.isMovableByWindowBackground = NotchStripChrome.isMovableByWindowBackground
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isReleasedWhenClosed = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.animationBehavior = .none
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+
+        let host = NSHostingView(rootView: AnyView(NotchStripView().environment(PomodoroTimer.shared)))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        host.frame = NSRect(origin: .zero, size: initial.size)
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        host.layer?.isOpaque = false
+        panel.contentView = host
+        relayout()
+    }
+
+    /// Display connect, disconnect, or a resolution change. The menu-bar screen may have moved.
+    func relayout() {
+        let next = Self.currentFrame()
+        if panel.frame.integral != next.integral {
+            panel.setFrame(next, display: true)
+        }
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    /// The screen with the menu bar. `NSScreen.main` follows the key window and would drag the strip around.
+    private static func currentFrame() -> NSRect {
+        let screen = (NSScreen.screens.first ?? NSScreen.main)?.frame
+            ?? NSRect(x: 0, y: 0, width: NotchStripGeometry.width, height: NotchStripGeometry.height)
+        return NotchStripPlacement.frame(on: screen)
+    }
+}

@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
 
-/// Owns the menu bar item and the two windows (main timer + settings).
+/// Owns the menu bar item, the timer windows, and the notch strip.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSWindowDelegate {
     private(set) static weak var shared: AppDelegate?
@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var settingsAppearanceObservers: [NSObjectProtocol] = []
     private let settingsToolbar = SettingsTitleToolbar()
     private var sideTab: SideTabController?
+    private var notch: NotchStripController?
     /// The mini strip was hidden because the side tab took its place.
     private var miniSuppressed = false
     /// The user opened the window from the side tab, so the next tick must not hide it again.
@@ -65,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         setUpStatusItem()
         mainWindow = makeMainWindow()
         sideTab = SideTabController()
+        notch = NotchStripController()
         watchTitleBarDoubleClicks()
         watchHover()
         observeTimer()
@@ -73,7 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         watchSystemAppearance()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { AppDelegate.shared?.sideTab?.relayout() }
+            MainActor.assumeIsolated {
+                AppDelegate.shared?.sideTab?.relayout()
+                AppDelegate.shared?.notch?.relayout()
+            }
         }
 
         timer.onSessionStart = { [weak self] in self?.noteSessionStarted() }
