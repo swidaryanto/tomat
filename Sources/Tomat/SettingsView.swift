@@ -483,6 +483,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.floatOnTop) private var floatOnTop = "running"
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.miniStyle) private var miniStyle = Pref.MiniStyle.device
+    @AppStorage(Pref.focusMusic) private var focusMusic = false
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
     @State private var launchAtLoginRevision = 0
     @State private var launchAtLoginError: String?
@@ -529,6 +530,11 @@ private struct GeneralSection: View {
                 Label("Mini strip", systemImage: "rectangle.compress.vertical")
                 Text("Minimal shows only the screen; Side tab tucks the timer on the screen edge.")
             }
+            Toggle(isOn: $focusMusic) {
+                Label("Focus music", systemImage: "music.note")
+                Text("mocha. lofi, play and pause from the notch.")
+            }
+            .onChange(of: focusMusic) { _, on in if !on { FocusMusic.shared.stop() } }
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
             }

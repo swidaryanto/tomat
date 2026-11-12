@@ -138,6 +138,9 @@ struct NotchStripFace: View {
     var isDefaultTitle = false
     /// Timer running: soft neon pulse around the edge.
     var isRunning = false
+    /// Settings toggle on: "timer | play/pause".
+    var showsMusic = false
+    var musicPlaying = false
     @State private var hovering = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -149,6 +152,22 @@ struct NotchStripFace: View {
             .font(.system(size: 11, weight: .semibold).monospacedDigit())
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var musicControl: some View {
+        HStack(spacing: 6) {
+            Text("|")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.35))
+            Button { FocusMusic.shared.toggle() } label: {
+                Image(systemName: musicPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 12, height: 14)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(musicPlaying ? "Pause music" : "Play music")
+        }
     }
 
     private func startPulse() {
@@ -177,6 +196,7 @@ struct NotchStripFace: View {
                             Spacer(minLength: 0)
                         }
                         clock
+                        if showsMusic { musicControl }
                     }
                 }
             }
@@ -199,6 +219,7 @@ struct NotchStripView: View {
     @Environment(PomodoroTimer.self) private var timer
     @AppStorage(Pref.theme) private var themeID = "midnight"
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
+    @AppStorage(Pref.focusMusic) private var focusMusic = false
 
     var body: some View {
         NotchStripFace(
@@ -211,7 +232,9 @@ struct NotchStripView: View {
             digits: Theme.named(themeID).digits,
             opacity: Pref.snappedFloatOpacity(floatOpacity),
             isDefaultTitle: timer.label.isEmpty,
-            isRunning: timer.isRunning
+            isRunning: timer.isRunning,
+            showsMusic: focusMusic,
+            musicPlaying: FocusMusic.shared.isPlaying
         )
     }
 }
