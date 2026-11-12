@@ -292,7 +292,7 @@ final class NotchStripController {
 }
 
 
-/// Three short bars that pulse in a wave while the timer runs.
+/// Nine short bars that pulse in a wave while the timer runs.
 struct NotchPulseBars: View {
     let isRunning: Bool
     let reduceMotion: Bool
@@ -301,12 +301,12 @@ struct NotchPulseBars: View {
     var body: some View {
         TimelineView(.animation(paused: !isRunning || reduceMotion)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 2) {
-                ForEach(0..<3, id: \.self) { i in
-                    let w = isRunning && !reduceMotion ? (sin(t * 3.4 - Double(i) * 0.9) + 1) / 2 : 0.5
+            HStack(spacing: 1.5) {
+                ForEach(0..<9, id: \.self) { i in
+                    let w = isRunning && !reduceMotion ? (sin(t * 3.4 - Double(i) * 0.55) + 1) / 2 : 0.5
                     Capsule()
                         .fill(isRunning ? color : Color.white.opacity(0.5))
-                        .frame(width: 2, height: 4 + 6 * w)
+                        .frame(width: 1.5, height: 3 + 7 * w)
                         .opacity(isRunning ? 0.5 + 0.5 * w : 1)
                         .shadow(color: isRunning ? color.opacity(0.9 * w) : .clear, radius: 3 * w)
                 }
