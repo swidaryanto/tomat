@@ -11,6 +11,8 @@ final class FocusMusic {
     static let videoID = "hdQS3NJ5S4Q"
 
     private(set) var isPlaying = false
+    /// 9 band levels (0…1, bass to treble) from the playing song. Nil while paused or not yet analysing.
+    private(set) var levels: [Double]?
     @ObservationIgnored private var webView: WKWebView?
     @ObservationIgnored private var host: NSWindow?
     @ObservationIgnored private var loaded = false
@@ -30,12 +32,14 @@ final class FocusMusic {
 
     func pause() {
         isPlaying = false
+        levels = nil
         webView?.evaluateJavaScript("var v=document.querySelector('video'); if(v){v.pause();}")
     }
 
     /// Toggle turned off in Settings: stop and drop the page.
     func stop() {
         isPlaying = false
+        levels = nil
         webView?.stopLoading()
         webView?.loadHTMLString("", baseURL: nil)
         webView = nil
@@ -48,6 +52,9 @@ final class FocusMusic {
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.websiteDataStore = .default()
+        let levelsHandler = LevelsHandler(owner: self)
+        config.userContentController.add(levelsHandler, name: "levels")
+        config.userContentController.addUserScript(WKUserScript(source: Self.analyserJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 270), configuration: config)
         view.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
         let delegate = Loader(owner: self)
@@ -74,6 +81,43 @@ final class FocusMusic {
             ? "(function t(n){var v=document.querySelector('video'); if(v){v.loop=true; v.muted=false; v.play();} else if(n>0){setTimeout(function(){t(n-1)},500);}})(20)"
             : "var v=document.querySelector('video'); if(v){v.pause();}"
         webView.evaluateJavaScript(js)
+    }
+
+    fileprivate func receive(_ value: Any) {
+        guard isPlaying, let arr = value as? [Double], arr.count == 9 else { return }
+        levels = arr
+    }
+
+    /// Taps the page's <video> with Web Audio and posts 9 band levels ~20 times a second.
+    private static let analyserJS = """
+    (function(){
+      var bands=[[1,3],[3,5],[5,8],[8,12],[12,18],[18,27],[27,40],[40,60],[60,100]];
+      function hook(){
+        var v=document.querySelector('video');
+        if(!v){ setTimeout(hook,500); return; }
+        if(v.__tomat) return; v.__tomat=true;
+        var C=window.AudioContext||window.webkitAudioContext; var c=new C();
+        var a=c.createAnalyser(); a.fftSize=256; a.smoothingTimeConstant=0.7;
+        c.createMediaElementSource(v).connect(a); a.connect(c.destination);
+        var d=new Uint8Array(a.frequencyBinCount);
+        setInterval(function(){
+          if(v.paused) return;
+          if(c.state!=='running') c.resume();
+          a.getByteFrequencyData(d);
+          var out=bands.map(function(b){var m=0;for(var i=b[0];i<b[1];i++)m+=d[i];return m/(b[1]-b[0])/255;});
+          window.webkit.messageHandlers.levels.postMessage(out);
+        },50);
+      }
+      hook();
+    })();
+    """
+
+    private final class LevelsHandler: NSObject, WKScriptMessageHandler {
+        weak var owner: FocusMusic?
+        init(owner: FocusMusic) { self.owner = owner }
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated { owner?.receive(message.body) }
+        }
     }
 
     private final class Loader: NSObject, WKNavigationDelegate {

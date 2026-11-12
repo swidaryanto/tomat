@@ -532,7 +532,7 @@ private struct GeneralSection: View {
             }
             Toggle(isOn: $focusMusic) {
                 Label("Focus music", systemImage: "music.note")
-                Text("mocha. lofi, play and pause from the notch.")
+                Text("mocha. lofi plays while the timer runs.")
             }
             .onChange(of: focusMusic) { _, on in if !on { FocusMusic.shared.stop() } }
             Toggle(isOn: $menuBarTask) {

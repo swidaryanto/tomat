@@ -163,14 +163,14 @@ struct NotchStripFace: View {
             Text("|")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ink.opacity(0.35))
-            Button { FocusMusic.shared.toggle() } label: {
-                Image(systemName: musicPlaying ? "pause.fill" : "play.fill")
+            Button { DevicePlay.press(PomodoroTimer.shared) } label: {
+                Image(systemName: isRunning ? "pause.fill" : "play.fill")
                     .font(.system(size: 9, weight: .bold))
                     .frame(width: 12, height: 14)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(musicPlaying ? "Pause music" : "Play music")
+            .help(isRunning ? "Pause" : "Start")
         }
     }
 
@@ -196,7 +196,8 @@ struct NotchStripFace: View {
                             .frame(maxWidth: isDefaultTitle ? nil : .infinity, alignment: .leading)
                         if isDefaultTitle {
                             Spacer(minLength: 0)
-                            NotchPulseBars(isRunning: isRunning, reduceMotion: reduceMotion, color: accent, idle: ink.opacity(0.5))
+                            NotchPulseBars(isRunning: isRunning, reduceMotion: reduceMotion, color: accent, idle: ink.opacity(0.5),
+                                           levels: musicPlaying && !reduceMotion ? FocusMusic.shared.levels : nil)
                             Spacer(minLength: 0)
                         }
                         clock
@@ -226,6 +227,10 @@ struct NotchStripView: View {
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.focusMusic) private var focusMusic = false
 
+    private func syncMusic() {
+        if focusMusic && timer.isRunning { FocusMusic.shared.play() } else { FocusMusic.shared.pause() }
+    }
+
     private var palette: NotchPalette { NotchPalette.for(Theme.named(themeID)) }
 
     var body: some View {
@@ -246,6 +251,10 @@ struct NotchStripView: View {
             ink: palette.ink,
             accent: palette.accent
         )
+        // The song follows the timer: running plays it, paused or stopped pauses it.
+        .onAppear { syncMusic() }
+        .onChange(of: timer.isRunning) { _, _ in syncMusic() }
+        .onChange(of: focusMusic) { _, _ in syncMusic() }
     }
 }
 
@@ -331,8 +340,29 @@ struct NotchPulseBars: View {
     let reduceMotion: Bool
     let color: Color
     var idle: Color = Color.white.opacity(0.5)
+    /// Live band levels (0…1, bass to treble) while focus music plays. Nil: the timer wave.
+    var levels: [Double]? = nil
 
     var body: some View {
+        if let levels, levels.count >= 9 {
+            HStack(spacing: 1.5) {
+                ForEach(0..<9, id: \.self) { i in
+                    let w = min(1, pow(levels[i], 0.8) * 1.35)
+                    Capsule()
+                        .fill(color)
+                        .frame(width: 1.5, height: 3 + 7 * w)
+                        .opacity(0.45 + 0.55 * w)
+                        .shadow(color: color.opacity(0.9 * w), radius: 3 * w)
+                }
+            }
+            .frame(height: 10)
+            .animation(.linear(duration: 0.06), value: levels)
+        } else {
+            wave
+        }
+    }
+
+    private var wave: some View {
         TimelineView(.animation(paused: !isRunning || reduceMotion)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             HStack(spacing: 1.5) {
