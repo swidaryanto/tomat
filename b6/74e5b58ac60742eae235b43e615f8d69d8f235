@@ -1,0 +1,18 @@
+Sources/Tomat/FocusMusic.swift
+  h_ff5c9f230e2674 14-15,35,42,55-57,86-122
+Sources/Tomat/NotchStrip.swift
+  h_ff5c9f230e2674 166-167,173,199-200,230-233,254-257,343-344,347-365
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 535
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b674e5b58ac60742eae235b43e615f8d69d8f235",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
