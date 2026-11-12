@@ -160,16 +160,6 @@ struct NotchStripFace: View {
     var body: some View {
         ZStack {
             NotchStripShape().fill(Color.black)
-            if isRunning {
-                ZStack {
-                    NotchStripShape().stroke(Self.neon, lineWidth: 3).blur(radius: 3)
-                    NotchStripShape().stroke(Self.neon.opacity(0.9), lineWidth: 1)
-                }
-                .mask(NotchStripShape())
-                .opacity(reduceMotion ? 0.55 : (pulse ? 0.85 : 0.25))
-                .onAppear { startPulse() }
-                .onDisappear { pulse = false }
-            }
             Group {
                 if title.isEmpty {
                     clock
@@ -185,7 +175,13 @@ struct NotchStripFace: View {
                             Spacer(minLength: 0)
                             Text("—")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Color.white.opacity(0.5))
+                                .foregroundStyle(isRunning ? Self.neon : Color.white.opacity(0.5))
+                                .shadow(color: isRunning ? Self.neon.opacity(pulse ? 0.95 : 0.2) : .clear, radius: pulse ? 4 : 1)
+                                .opacity(isRunning && !reduceMotion ? (pulse ? 1 : 0.45) : 1)
+                                .onAppear { if isRunning { startPulse() } }
+                                .onChange(of: isRunning) { _, running in
+                                    if running { startPulse() } else { pulse = false }
+                                }
                             Spacer(minLength: 0)
                         }
                         clock
