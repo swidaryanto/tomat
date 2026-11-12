@@ -24,7 +24,7 @@ final class FocusMusic {
     func play() {
         isPlaying = true
         if let webView, loaded {
-            webView.evaluateJavaScript("var v=document.querySelector('video'); if(v){v.loop=true; v.play();}")
+            webView.evaluateJavaScript("var v=document.querySelector('video'); if(v){v.loop=true; v.play();} if(window.__tomatCtx){window.__tomatCtx.resume();}")
         } else if webView == nil {
             load()
         }
@@ -33,7 +33,7 @@ final class FocusMusic {
     func pause() {
         isPlaying = false
         levels = nil
-        webView?.evaluateJavaScript("var v=document.querySelector('video'); if(v){v.pause();}")
+        webView?.evaluateJavaScript("var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}")
     }
 
     /// Toggle turned off in Settings: stop and drop the page.
@@ -79,7 +79,7 @@ final class FocusMusic {
         // The player appears a moment after load; retry briefly.
         let js = isPlaying
             ? "(function t(n){var v=document.querySelector('video'); if(v){v.loop=true; v.muted=false; v.play();} else if(n>0){setTimeout(function(){t(n-1)},500);}})(20)"
-            : "var v=document.querySelector('video'); if(v){v.pause();}"
+            : "var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}"
         webView.evaluateJavaScript(js)
     }
 
@@ -96,7 +96,7 @@ final class FocusMusic {
         var v=document.querySelector('video');
         if(!v){ setTimeout(hook,500); return; }
         if(v.__tomat) return; v.__tomat=true;
-        var C=window.AudioContext||window.webkitAudioContext; var c=new C();
+        var C=window.AudioContext||window.webkitAudioContext; var c=new C(); window.__tomatCtx=c;
         var a=c.createAnalyser(); a.fftSize=256; a.smoothingTimeConstant=0.7;
         c.createMediaElementSource(v).connect(a); a.connect(c.destination);
         var d=new Uint8Array(a.frequencyBinCount);
