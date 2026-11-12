@@ -8,11 +8,11 @@ enum NotchStripGeometry {
     static let width: CGFloat = 185
     static let height: CGFloat = 34
     /// How far each top corner sticks out past the straight side wall, and how far down that curve runs.
-    static let topFlare: CGFloat = 6
+    static let topFlare: CGFloat = 0
     /// Bottom corners. The mockup's curve fits an 11pt circle; "about 10pt" is that corner.
     static let bottomRadius: CGFloat = 11
     /// 10pt inside the straight walls, so the title clears the flare.
-    static let contentInset: CGFloat = topFlare + 10
+    static let contentInset: CGFloat = topFlare + 14
 
     /// Quarter-circle cubic. `start` and `end` are 90° apart on the circle around `center`.
     private static let circleKappa: CGFloat = 0.5522847498307936
