@@ -524,6 +524,7 @@ private struct GeneralSection: View {
                 Text("Device").tag(Pref.MiniStyle.device)
                 Text("Minimal").tag(Pref.MiniStyle.minimal)
                 Text("Side tab").tag(Pref.MiniStyle.sideTab)
+                Text("Notch").tag(Pref.MiniStyle.notch)
             } label: {
                 Label("Mini strip", systemImage: "rectangle.compress.vertical")
                 Text("Minimal shows only the screen; Side tab tucks the timer on the screen edge.")

@@ -132,26 +132,41 @@ struct NotchStripShape: Shape {
 struct NotchStripFace: View {
     var title: String
     var time: String
+    var digits: Theme.Digits = .sans
+    var opacity: Double = 1
+    @State private var hovering = false
+
+    private var clock: some View {
+        ClockText(text: time, digits: digits, size: digits == .dots ? 15 : 12, color: .white)
+    }
 
     var body: some View {
         ZStack {
             NotchStripShape().fill(Color.black)
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(time)
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+            Group {
+                if title.isEmpty {
+                    clock
+                        .frame(maxWidth: .infinity, alignment: .center)
+                } else {
+                    HStack(spacing: 8) {
+                        Text(title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        clock
+                    }
+                }
             }
             .foregroundStyle(Color.white)
             .padding(.horizontal, NotchStripGeometry.contentInset)
         }
         .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
         .ignoresSafeArea()
+        .opacity(hovering ? 1 : opacity)
+        .onHover { hovering = $0 }
+        .contentShape(NotchStripShape())
+        .onTapGesture { AppDelegate.shared?.showMain() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title.isEmpty ? time : "\(title), \(time)")
     }
@@ -160,6 +175,8 @@ struct NotchStripFace: View {
 /// Reads the live task name and the running clock. Idle time is the current duration.
 struct NotchStripView: View {
     @Environment(PomodoroTimer.self) private var timer
+    @AppStorage(Pref.theme) private var themeID = "midnight"
+    @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
 
     var body: some View {
         NotchStripFace(
@@ -168,7 +185,9 @@ struct NotchStripView: View {
                 remaining: timer.remaining,
                 overtime: timer.overtime,
                 isOvertime: timer.isOvertime
-            )
+            ),
+            digits: Theme.named(themeID).digits,
+            opacity: Pref.snappedFloatOpacity(floatOpacity)
         )
     }
 }
@@ -187,6 +206,7 @@ private final class NotchPanel: NSPanel {
 @MainActor
 final class NotchStripController {
     private let panel: NotchPanel
+    private var defaultsObserver: NSObjectProtocol?
 
     init() {
         let initial = Self.currentFrame()
@@ -218,6 +238,11 @@ final class NotchStripController {
         host.layer?.isOpaque = false
         panel.contentView = host
         relayout()
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.relayout() }
+        }
     }
 
     /// Display connect, disconnect, or a resolution change. The menu-bar screen may have moved.
@@ -226,8 +251,11 @@ final class NotchStripController {
         if panel.frame.integral != next.integral {
             panel.setFrame(next, display: true)
         }
-        if !panel.isVisible {
+        let wanted = Pref.MiniStyle.showsNotch(UserDefaults.standard.string(forKey: Pref.miniStyle) ?? "")
+        if wanted, !panel.isVisible {
             panel.orderFrontRegardless()
+        } else if !wanted, panel.isVisible {
+            panel.orderOut(nil)
         }
     }
 

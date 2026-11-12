@@ -45,6 +45,9 @@ enum Pref {
         static let device = "device"
         static let minimal = "minimal"
         static let sideTab = "sideTab"
+        static let notch = "notch"
+
+        static func showsNotch(_ style: String) -> Bool { style == notch }
 
         static func showsSideTab(_ style: String) -> Bool { style == sideTab }
     }

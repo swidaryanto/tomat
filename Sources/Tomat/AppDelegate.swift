@@ -1152,6 +1152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             && !presentingExpandedList
             && WindowLayout.current == .focus
             && mainWindow.frame.height < timerNaturalSize.height - 0.5
+        // Notch mode: the notch is the mini strip, so the floating one never shows.
+        if mini, Pref.MiniStyle.showsNotch(UserDefaults.standard.string(forKey: Pref.miniStyle) ?? ""), mainWindow.isVisible {
+            mainWindow.orderOut(nil)
+        }
         guard WindowState.shared.isMini != mini else { return }
         WindowState.shared.isMini = mini
         // The strip has no title bar (its buttons are hidden): cancel the title bar's inset so
