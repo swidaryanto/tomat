@@ -173,15 +173,7 @@ struct NotchStripFace: View {
                             .frame(maxWidth: isDefaultTitle ? nil : .infinity, alignment: .leading)
                         if isDefaultTitle {
                             Spacer(minLength: 0)
-                            Text("—")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isRunning ? Self.neon : Color.white.opacity(0.5))
-                                .shadow(color: isRunning ? Self.neon.opacity(pulse ? 0.95 : 0.2) : .clear, radius: pulse ? 4 : 1)
-                                .opacity(isRunning && !reduceMotion ? (pulse ? 1 : 0.45) : 1)
-                                .onAppear { if isRunning { startPulse() } }
-                                .onChange(of: isRunning) { _, running in
-                                    if running { startPulse() } else { pulse = false }
-                                }
+                            NotchPulseBars(isRunning: isRunning, reduceMotion: reduceMotion, color: Self.neon)
                             Spacer(minLength: 0)
                         }
                         clock
@@ -296,5 +288,30 @@ final class NotchStripController {
         let screen = (NSScreen.screens.first ?? NSScreen.main)?.frame
             ?? NSRect(x: 0, y: 0, width: NotchStripGeometry.width, height: NotchStripGeometry.height)
         return NotchStripPlacement.frame(on: screen)
+    }
+}
+
+
+/// Three short bars that pulse in a wave while the timer runs.
+struct NotchPulseBars: View {
+    let isRunning: Bool
+    let reduceMotion: Bool
+    let color: Color
+
+    var body: some View {
+        TimelineView(.animation(paused: !isRunning || reduceMotion)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2) {
+                ForEach(0..<3, id: \.self) { i in
+                    let w = isRunning && !reduceMotion ? (sin(t * 3.4 - Double(i) * 0.9) + 1) / 2 : 0.5
+                    Capsule()
+                        .fill(isRunning ? color : Color.white.opacity(0.5))
+                        .frame(width: 2, height: 4 + 6 * w)
+                        .opacity(isRunning ? 0.5 + 0.5 * w : 1)
+                        .shadow(color: isRunning ? color.opacity(0.9 * w) : .clear, radius: 3 * w)
+                }
+            }
+            .frame(height: 10)
+        }
     }
 }
