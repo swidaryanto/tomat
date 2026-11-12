@@ -142,12 +142,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Notch click: the full main window (clock, controls, tasks), never the shrunk device. Click again hides it.
     func toggleMainFromNotch() {
         guard geniePhase == .idle else { return }
-        if mainWindow.isVisible, presentingExpandedList {
-            releaseExpandedList()
+        if mainWindow.isVisible, mainWindow.alphaValue > CGFloat(0.5) {
+            if presentingExpandedList { releaseExpandedList() }
             mainWindow.orderOut(nil)
             return
         }
         holdListOpen()
+        withoutAnimation {
+            self.mainWindow.alphaValue = CGFloat(1)
+            self.applyLayout(animate: false)
+        }
         updateMiniState()
         NSApp.activate(ignoringOtherApps: true)
         mainWindow.makeKeyAndOrderFront(nil)

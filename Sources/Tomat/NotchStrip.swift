@@ -141,6 +141,10 @@ struct NotchStripFace: View {
     /// Settings toggle on: "timer | play/pause".
     var showsMusic = false
     var musicPlaying = false
+    /// Theme colors: notch body, text, and the pulse/accent.
+    var fill: Color = .black
+    var ink: Color = .white
+    var accent: Color = Color(red: 1.0, green: 0.45, blue: 0.36)
     @State private var hovering = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -158,7 +162,7 @@ struct NotchStripFace: View {
         HStack(spacing: 6) {
             Text("|")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.35))
+                .foregroundStyle(ink.opacity(0.35))
             Button { FocusMusic.shared.toggle() } label: {
                 Image(systemName: musicPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 9, weight: .bold))
@@ -178,7 +182,7 @@ struct NotchStripFace: View {
 
     var body: some View {
         ZStack {
-            NotchStripShape().fill(Color.black)
+            NotchStripShape().fill(fill)
             Group {
                 if title.isEmpty {
                     clock
@@ -192,7 +196,7 @@ struct NotchStripFace: View {
                             .frame(maxWidth: isDefaultTitle ? nil : .infinity, alignment: .leading)
                         if isDefaultTitle {
                             Spacer(minLength: 0)
-                            NotchPulseBars(isRunning: isRunning, reduceMotion: reduceMotion, color: Self.neon)
+                            NotchPulseBars(isRunning: isRunning, reduceMotion: reduceMotion, color: accent, idle: ink.opacity(0.5))
                             Spacer(minLength: 0)
                         }
                         clock
@@ -200,7 +204,7 @@ struct NotchStripFace: View {
                     }
                 }
             }
-            .foregroundStyle(Color.white)
+            .foregroundStyle(ink)
             .padding(.horizontal, NotchStripGeometry.contentInset)
         }
         .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
@@ -221,6 +225,8 @@ struct NotchStripView: View {
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.focusMusic) private var focusMusic = false
 
+    private var palette: NotchPalette { NotchPalette.for(Theme.named(themeID)) }
+
     var body: some View {
         NotchStripFace(
             title: timer.label.isEmpty ? "Task" : timer.label,
@@ -234,7 +240,10 @@ struct NotchStripView: View {
             isDefaultTitle: timer.label.isEmpty,
             isRunning: timer.isRunning,
             showsMusic: focusMusic,
-            musicPlaying: FocusMusic.shared.isPlaying
+            musicPlaying: FocusMusic.shared.isPlaying,
+            fill: palette.fill,
+            ink: palette.ink,
+            accent: palette.accent
         )
     }
 }
@@ -276,7 +285,7 @@ final class NotchStripController {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
 
-        let host = NSHostingView(rootView: AnyView(NotchStripView().environment(PomodoroTimer.shared)))
+        let host = NotchHostingView(rootView: AnyView(NotchStripView().environment(PomodoroTimer.shared)))
         host.sizingOptions = []
         host.safeAreaRegions = []
         host.frame = NSRect(origin: .zero, size: initial.size)
@@ -320,6 +329,7 @@ struct NotchPulseBars: View {
     let isRunning: Bool
     let reduceMotion: Bool
     let color: Color
+    var idle: Color = Color.white.opacity(0.5)
 
     var body: some View {
         TimelineView(.animation(paused: !isRunning || reduceMotion)) { ctx in
@@ -328,7 +338,7 @@ struct NotchPulseBars: View {
                 ForEach(0..<9, id: \.self) { i in
                     let w = isRunning && !reduceMotion ? (sin(t * 3.4 - Double(i) * 0.55) + 1) / 2 : 0.5
                     Capsule()
-                        .fill(isRunning ? color : Color.white.opacity(0.5))
+                        .fill(isRunning ? color : idle)
                         .frame(width: 1.5, height: 3 + 7 * w)
                         .opacity(isRunning ? 0.5 + 0.5 * w : 1)
                         .shadow(color: isRunning ? color.opacity(0.9 * w) : .clear, radius: 3 * w)
@@ -337,4 +347,29 @@ struct NotchPulseBars: View {
             .frame(height: 10)
         }
     }
+}
+
+
+/// The notch in each theme's colors: its body, its text, and the accent the bars pulse in.
+struct NotchPalette {
+    let fill: Color
+    let ink: Color
+    let accent: Color
+
+    static func `for`(_ theme: Theme) -> NotchPalette {
+        switch theme.id {
+        case "midnight": NotchPalette(fill: theme.frame, ink: theme.text, accent: theme.playFace)
+        case "console": NotchPalette(fill: theme.frame, ink: theme.text, accent: theme.playFace)
+        case "consoleLight": NotchPalette(fill: theme.frame, ink: theme.text, accent: theme.playFace)
+        case "led": NotchPalette(fill: theme.frame, ink: Color(red: 1.0, green: 0.55, blue: 0.2), accent: Color(red: 1.0, green: 0.45, blue: 0.1))
+        case "radio": NotchPalette(fill: theme.frame, ink: theme.text, accent: Color(red: 0.86, green: 0.2, blue: 0.16))
+        case "pocket": NotchPalette(fill: theme.screen, ink: theme.text, accent: theme.playFace)
+        default: NotchPalette(fill: .black, ink: .white, accent: Color(red: 1.0, green: 0.45, blue: 0.36))
+        }
+    }
+}
+
+/// Takes the first click even though the panel never becomes key.
+final class NotchHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
