@@ -6,7 +6,7 @@ import SwiftUI
 /// and the bottom corners are an 11pt radius. Both were measured off the mockup at 2×.
 enum NotchStripGeometry {
     static let width: CGFloat = 185
-    static let height: CGFloat = 34
+    static let height: CGFloat = 28
     /// How far each top corner sticks out past the straight side wall, and how far down that curve runs.
     static let topFlare: CGFloat = 0
     /// Bottom corners. The mockup's curve fits an 11pt circle; "about 10pt" is that corner.
@@ -207,7 +207,6 @@ struct NotchStripFace: View {
             }
             .foregroundStyle(ink)
             .padding(.horizontal, NotchStripGeometry.contentInset)
-            .padding(.bottom, 6) // sits 3pt above center
         }
         .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
         .ignoresSafeArea()
