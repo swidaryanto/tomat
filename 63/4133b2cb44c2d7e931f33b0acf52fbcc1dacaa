@@ -1,0 +1,16 @@
+Sources/Tomat/AppDelegate.swift
+  h_ff5c9f230e2674 145-146,151-154
+Sources/Tomat/NotchStrip.swift
+  h_ff5c9f230e2674 144-147,165,185,199,207,228-229,243-246,288,332,341,351-375
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "634133b2cb44c2d7e931f33b0acf52fbcc1dacaa",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
