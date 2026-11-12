@@ -206,6 +206,7 @@ struct NotchStripFace: View {
             }
             .foregroundStyle(ink)
             .padding(.horizontal, NotchStripGeometry.contentInset)
+            .padding(.bottom, 6) // sits 3pt above center
         }
         .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
         .ignoresSafeArea()
