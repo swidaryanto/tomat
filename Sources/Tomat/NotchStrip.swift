@@ -134,7 +134,15 @@ struct NotchStripFace: View {
     var time: String
     var digits: Theme.Digits = .sans
     var opacity: Double = 1
+    /// No task of the user's: show "Task — timer".
+    var isDefaultTitle = false
+    /// Timer running: soft neon pulse around the edge.
+    var isRunning = false
     @State private var hovering = false
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let neon = Color(red: 1.0, green: 0.45, blue: 0.36)
 
     private var clock: some View {
         Text(time)
@@ -143,9 +151,25 @@ struct NotchStripFace: View {
             .fixedSize(horizontal: true, vertical: false)
     }
 
+    private func startPulse() {
+        guard !reduceMotion else { return }
+        pulse = false
+        withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { pulse = true }
+    }
+
     var body: some View {
         ZStack {
             NotchStripShape().fill(Color.black)
+            if isRunning {
+                ZStack {
+                    NotchStripShape().stroke(Self.neon, lineWidth: 3).blur(radius: 3)
+                    NotchStripShape().stroke(Self.neon.opacity(0.9), lineWidth: 1)
+                }
+                .mask(NotchStripShape())
+                .opacity(reduceMotion ? 0.55 : (pulse ? 0.85 : 0.25))
+                .onAppear { startPulse() }
+                .onDisappear { pulse = false }
+            }
             Group {
                 if title.isEmpty {
                     clock
@@ -156,7 +180,14 @@ struct NotchStripFace: View {
                             .font(.system(size: 11, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: isDefaultTitle ? nil : .infinity, alignment: .leading)
+                        if isDefaultTitle {
+                            Spacer(minLength: 0)
+                            Text("—")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.5))
+                            Spacer(minLength: 0)
+                        }
                         clock
                     }
                 }
@@ -190,7 +221,9 @@ struct NotchStripView: View {
                 isOvertime: timer.isOvertime
             ),
             digits: Theme.named(themeID).digits,
-            opacity: Pref.snappedFloatOpacity(floatOpacity)
+            opacity: Pref.snappedFloatOpacity(floatOpacity),
+            isDefaultTitle: timer.label.isEmpty,
+            isRunning: timer.isRunning
         )
     }
 }
