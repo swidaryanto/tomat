@@ -485,6 +485,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.miniStyle) private var miniStyle = Pref.MiniStyle.device
     @AppStorage(Pref.focusMusic) private var focusMusic = false
     @AppStorage(Pref.youtubeHandle) private var youtubeHandle = ""
+    @AppStorage(Pref.focusTrack) private var focusTrack = FocusMusic.tracks[0].id
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
     @State private var launchAtLoginRevision = 0
     @State private var launchAtLoginError: String?
@@ -533,11 +534,19 @@ private struct GeneralSection: View {
             }
             Toggle(isOn: $focusMusic) {
                 Label("Focus music", systemImage: "music.note")
-                Text("mocha. lofi plays while the timer runs.")
+                Text("Lofi plays while the timer runs.")
             }
             .onChange(of: focusMusic) { _, on in if !on { FocusMusic.shared.stop() } }
             .onAppear { if focusMusic { FocusMusic.shared.refreshAccount() } }
             if focusMusic {
+                Picker(selection: $focusTrack) {
+                    ForEach(FocusMusic.tracks, id: \.id) { track in
+                        Text(track.name).tag(track.id)
+                    }
+                } label: {
+                    Label("Track", systemImage: "music.note.list")
+                }
+                .onChange(of: focusTrack) { _, _ in FocusMusic.shared.changeTrack() }
                 if youtubeHandle.isEmpty {
                     Button("Sign in to YouTube for no ads") { FocusMusic.shared.showSignIn() }
                 } else {

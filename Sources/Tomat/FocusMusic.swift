@@ -2,13 +2,32 @@ import AppKit
 import Observation
 import WebKit
 
-/// Plays mocha.'s "morning frog." lofi mix from YouTube in a hidden web view.
+/// Plays the chosen lofi mix from YouTube in a hidden web view.
 /// Shown in the notch only when the Settings toggle is on.
 @MainActor
 @Observable
 final class FocusMusic {
     static let shared = FocusMusic()
-    static let videoID = "hdQS3NJ5S4Q"
+    /// Focus tracks picked in Settings: (YouTube video ID, name).
+    static let tracks: [(id: String, name: String)] = [
+        ("hdQS3NJ5S4Q", "Morning frog"),
+        ("lrt1ZQaSqTU", "Windy puppy"),
+        ("Bsk2Ws48Ou8", "Frog therapy"),
+        ("g8WJyTBPDYs", "Autumn kitty"),
+        ("6WZn1tX-ZAU", "Autumn paws"),
+    ]
+    static var videoID: String {
+        let saved = UserDefaults.standard.string(forKey: Pref.focusTrack) ?? ""
+        return tracks.contains { $0.id == saved } ? saved : tracks[0].id
+    }
+
+    /// Track changed in Settings: load the new one, keeping play/pause as it was.
+    func changeTrack() {
+        guard let webView else { return }
+        loaded = false
+        levels = nil
+        webView.load(URLRequest(url: URL(string: "https://www.youtube.com/watch?v=\(Self.videoID)")!))
+    }
 
     private(set) var isPlaying = false
     /// 9 band levels (0…1, bass to treble) from the playing song. Nil while paused or not yet analysing.
