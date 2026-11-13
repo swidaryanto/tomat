@@ -1,0 +1,14 @@
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 471,477-479
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f35b00ea7baed1d95a2a9d24481d1eef2eb69658",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
