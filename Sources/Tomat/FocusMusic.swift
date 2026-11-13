@@ -87,7 +87,8 @@ final class FocusMusic {
 
     fileprivate func receive(_ value: Any) {
         guard isPlaying, let arr = value as? [Double], arr.count == 9 else { return }
-        levels = arr
+        // WebKit hides YouTube's audio from Web Audio and reports silence. Fall back to the timer wave then.
+        levels = (arr.max() ?? 0) > 0.01 ? arr : nil
     }
 
     /// Opens YouTube in a normal window so the user can sign in to Premium (no ads).
