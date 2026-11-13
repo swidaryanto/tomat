@@ -16,6 +16,7 @@ final class FocusMusic {
     @ObservationIgnored private var webView: WKWebView?
     @ObservationIgnored private var host: NSWindow?
     @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var signInWindow: NSWindow?
 
     private init() {}
 
@@ -24,7 +25,7 @@ final class FocusMusic {
     func play() {
         isPlaying = true
         if let webView, loaded {
-            webView.evaluateJavaScript("var v=document.querySelector('video'); if(v){v.loop=true; v.play();} if(window.__tomatCtx){window.__tomatCtx.resume();}")
+            webView.evaluateJavaScript("window.__tomatWant=true; var v=document.querySelector('video'); if(v){v.loop=true; v.play();} if(window.__tomatCtx){window.__tomatCtx.resume();}")
         } else if webView == nil {
             load()
         }
@@ -33,7 +34,7 @@ final class FocusMusic {
     func pause() {
         isPlaying = false
         levels = nil
-        webView?.evaluateJavaScript("var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}")
+        webView?.evaluateJavaScript("window.__tomatWant=false; var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}")
     }
 
     /// Toggle turned off in Settings: stop and drop the page.
@@ -54,9 +55,10 @@ final class FocusMusic {
         config.websiteDataStore = .default()
         let levelsHandler = LevelsHandler(owner: self)
         config.userContentController.add(levelsHandler, name: "levels")
+        config.userContentController.addUserScript(WKUserScript(source: Self.adSkipJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(source: Self.analyserJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 270), configuration: config)
-        view.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        view.customUserAgent = Self.userAgent
         let delegate = Loader(owner: self)
         view.navigationDelegate = delegate
         objc_setAssociatedObject(view, &Loader.key, delegate, .OBJC_ASSOCIATION_RETAIN)
@@ -78,8 +80,8 @@ final class FocusMusic {
         guard let webView else { return }
         // The player appears a moment after load; retry briefly.
         let js = isPlaying
-            ? "(function t(n){var v=document.querySelector('video'); if(v){v.loop=true; v.muted=false; v.play();} else if(n>0){setTimeout(function(){t(n-1)},500);}})(20)"
-            : "var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}"
+            ? "window.__tomatWant=true; (function t(n){var v=document.querySelector('video'); if(v){v.loop=true; v.muted=false; v.play();} else if(n>0){setTimeout(function(){t(n-1)},500);}})(20)"
+            : "window.__tomatWant=false; var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}"
         webView.evaluateJavaScript(js)
     }
 
@@ -87,6 +89,57 @@ final class FocusMusic {
         guard isPlaying, let arr = value as? [Double], arr.count == 9 else { return }
         levels = arr
     }
+
+    /// Opens YouTube in a normal window so the user can sign in to Premium (no ads).
+    /// Shares the same cookie store as the hidden player, which reloads afterwards.
+    func showSignIn() {
+        if let signInWindow { signInWindow.makeKeyAndOrderFront(nil); NSApp.activate(); return }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 640), configuration: config)
+        view.customUserAgent = Self.userAgent
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 640),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = "Sign in to YouTube"
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.center()
+        let closer = SignInCloser(owner: self)
+        window.delegate = closer
+        objc_setAssociatedObject(window, &SignInCloser.key, closer, .OBJC_ASSOCIATION_RETAIN)
+        signInWindow = window
+        view.load(URLRequest(url: URL(string: "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com/")!))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    fileprivate func signInClosed() {
+        signInWindow = nil
+        // Reload the player so it picks up the new sign-in.
+        let wasPlaying = isPlaying
+        stop()
+        if wasPlaying { play() }
+    }
+
+    static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+    /// Without Premium, YouTube plays ads first. Mute them, skip them, and get back to the song.
+    private static let adSkipJS = """
+    (function(){
+      setInterval(function(){
+        var p=document.querySelector('.html5-video-player'); var v=document.querySelector('video');
+        if(!p||!v) return;
+        if(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')){
+          v.muted=true;
+          if(isFinite(v.duration)&&v.duration>0){ try{ v.currentTime=v.duration; }catch(e){} }
+          document.querySelectorAll('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-ad-overlay-close-button').forEach(function(b){b.click();});
+        } else {
+          if(v.muted) v.muted=false;
+          if(window.__tomatWant&&v.paused) v.play();
+        }
+      },300);
+    })();
+    """
 
     /// Taps the page's <video> with Web Audio and posts 9 band levels ~20 times a second.
     private static let analyserJS = """
@@ -117,6 +170,15 @@ final class FocusMusic {
         init(owner: FocusMusic) { self.owner = owner }
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             MainActor.assumeIsolated { owner?.receive(message.body) }
+        }
+    }
+
+    private final class SignInCloser: NSObject, NSWindowDelegate {
+        nonisolated(unsafe) static var key: UInt8 = 0
+        weak var owner: FocusMusic?
+        init(owner: FocusMusic) { self.owner = owner }
+        func windowWillClose(_ notification: Notification) {
+            MainActor.assumeIsolated { owner?.signInClosed() }
         }
     }
 

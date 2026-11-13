@@ -535,6 +535,9 @@ private struct GeneralSection: View {
                 Text("mocha. lofi plays while the timer runs.")
             }
             .onChange(of: focusMusic) { _, on in if !on { FocusMusic.shared.stop() } }
+            if focusMusic {
+                Button("Sign in to YouTube for no ads") { FocusMusic.shared.showSignIn() }
+            }
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
             }
