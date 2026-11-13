@@ -1,0 +1,24 @@
+Sources/Tomat/ContentView.swift
+  h_ff5c9f230e2674 15,88,97,112
+Sources/Tomat/MetalButton.swift
+  h_ff5c9f230e2674 1-786
+Sources/Tomat/Prefs.swift
+  h_ff5c9f230e2674 56
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 34-37,75,81,143,194,321-326,331,334-335,376,381-383,509,556-561,658
+Sources/Tomat/Snapshot.swift
+  h_ff5c9f230e2674 46-76,169
+THIRD_PARTY_NOTICES.md
+  h_ff5c9f230e2674 1-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0c5e00b78e8244c90cae4053f8c9804178b5e06f",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
