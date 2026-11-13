@@ -21,6 +21,9 @@ final class MusicTap: @unchecked Sendable {
     private var lastPost = CFAbsoluteTimeGetCurrent()
 
     var isRunning: Bool { procID != nil }
+    /// Set when macOS refuses the tap (permission not given). No more tries this launch,
+    /// so the permission prompt shows once instead of on every retry.
+    private(set) var gaveUp = false
 
     init(onLevels: @escaping @Sendable ([Double]) -> Void) { self.onLevels = onLevels }
 
@@ -28,6 +31,7 @@ final class MusicTap: @unchecked Sendable {
     @discardableResult
     func start() -> Bool {
         guard procID == nil else { return true }
+        guard !gaveUp else { return true }
         let processes = Self.ownedWebKitAudioProcesses()
         guard !processes.isEmpty else { return false }
 
@@ -35,7 +39,7 @@ final class MusicTap: @unchecked Sendable {
         desc.isPrivate = true
         desc.muteBehavior = .unmuted
         var tap = AudioObjectID(kAudioObjectUnknown)
-        guard AudioHardwareCreateProcessTap(desc, &tap) == noErr else { return false }
+        guard AudioHardwareCreateProcessTap(desc, &tap) == noErr else { gaveUp = true; return true }
         tapID = tap
 
         let uid = UUID().uuidString
@@ -48,16 +52,16 @@ final class MusicTap: @unchecked Sendable {
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
         ]
         var dev = AudioObjectID(kAudioObjectUnknown)
-        guard AudioHardwareCreateAggregateDevice(dict as CFDictionary, &dev) == noErr else { stop(); return false }
+        guard AudioHardwareCreateAggregateDevice(dict as CFDictionary, &dev) == noErr else { stop(); gaveUp = true; return true }
         deviceID = dev
 
         var pid: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&pid, dev, queue) { [weak self] _, input, _, _, _ in
             self?.consume(input)
         }
-        guard status == noErr, let pid else { stop(); return false }
+        guard status == noErr, let pid else { stop(); gaveUp = true; return true }
         procID = pid
-        guard AudioDeviceStart(dev, pid) == noErr else { stop(); return false }
+        guard AudioDeviceStart(dev, pid) == noErr else { stop(); gaveUp = true; return true }
         return true
     }
 
