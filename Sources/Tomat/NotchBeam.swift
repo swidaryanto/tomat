@@ -3,7 +3,7 @@ import SwiftUI
 // Border Beam, the libraries.dev/beam default ("md" rotate, colorful) by Jakub Antalik (MIT; see
 // ThirdPartyLicenses-thinking-orbs.txt). Ported from BorderBeamKit's beamRotateLayer Metal shader to a
 // SwiftUI Canvas with the same spec values: nine fixed color blobs around the border revealed by a
-// rotating conic window, a white conic highlight, an edge-faded inner glow with an inset shadow, and a
+// window that travels along the border at constant speed (arc length, tuned with Motion for the 6.6:1 strip), a white conic highlight, an edge-faded inner glow with an inset shadow, and a
 // blurred bloom ring. One turn every 1.96s, hue drifting ±30° over 12s. On only while focus runs.
 
 private enum BeamSpecMD {
@@ -27,7 +27,7 @@ private enum BeamSpecMD {
     // (dark 0.26/0.42/0.24, light 0.12/0.26/0.34) because the notch is ~6x smaller than the demo card and
     // the bloom can only spill inward; the stroke band is 1.5pt instead of 1pt for the same reason.
     static let dark = (0.95, 0.6, 0.7, 0.27, 1.2)
-    static let light = (0.85, 0.5, 0.45, 0.14, 1.5)
+    static let light = (0.85, 0.4, 0.45, 0.14, 1.5)
     static let turn = 1.96, hueRange = 30.0, huePeriod = 12.0, brightness = 1.3
     static let innerEdge = 28.0, innerShadowBlur = 9.0, bloomBlur = 8.0
 }
@@ -54,20 +54,42 @@ struct NotchBeam: View {
         }
     }
 
-    private static func conic(_ stops: [(Double, Double)], rgb: Color, angle: Double) -> Gradient {
-        Gradient(stops: stops.map { .init(color: rgb.opacity($0.1), location: $0.0) })
+    /// Strokes the beam window along the notch path by arc length: `stops` (the reference's conic tables,
+    /// window 30%..95% of a turn) are laid along a 25% stretch of the perimeter whose head sits at `head`.
+    private static func strokeWindow(_ c: inout GraphicsContext, path: Path, head: Double, stops: [(Double, Double)],
+                                     color: Color, width: CGFloat) {
+        let span = 0.25, n = 72
+        let lo = 0.30, hi = 0.95
+        for i in 0..<n {
+            let u0 = Double(i) / Double(n), u1 = Double(i + 1) / Double(n)
+            let a = stopsAlpha(stops, lo + (hi - lo) * (u0 + u1) / 2)
+            if a <= 0.002 { continue }
+            var s0 = head - span + span * u0, s1 = head - span + span * u1
+            s0 -= floor(s0); s1 -= floor(s1)
+            let seg: Path
+            if s1 > s0 { seg = path.trimmedPath(from: s0, to: s1) }
+            else { var p = path.trimmedPath(from: s0, to: 1); p.addPath(path.trimmedPath(from: 0, to: s1)); seg = p }
+            c.stroke(seg, with: .color(color.opacity(a)), style: StrokeStyle(lineWidth: width, lineCap: .butt))
+        }
+    }
+
+    private static func stopsAlpha(_ stops: [(Double, Double)], _ t: Double) -> Double {
+        if t <= stops[0].0 { return stops[0].1 }
+        for i in 1..<stops.count where t <= stops[i].0 {
+            let (p0, a0) = stops[i - 1], (p1, a1) = stops[i]
+            return p1 > p0 ? a0 + (a1 - a0) * (t - p0) / (p1 - p0) : a1
+        }
+        return stops[stops.count - 1].1
     }
 
     static func draw(_ context: inout GraphicsContext, size: CGSize, t: Double, dark: Bool) {
         let W = size.width, H = size.height
         let rect = CGRect(origin: .zero, size: size)
-        let center = CGPoint(x: W / 2, y: H / 2)
-        let turn = (t / BeamSpecMD.turn).truncatingRemainder(dividingBy: 1)
-        // CSS conic gradients start at 12 o'clock; SwiftUI's at 3 o'clock.
-        let startAngle = Angle.degrees(-90 + turn * 360)
+        // Head position along the perimeter: constant speed around the border, one lap per 1.96s.
+        let head = (t / BeamSpecMD.turn).truncatingRemainder(dividingBy: 1)
+        // Hue ping-pong ±30° over 12s, eased (sine) at the turnarounds.
         let phase = (t / BeamSpecMD.huePeriod).truncatingRemainder(dividingBy: 2)
-        let ping = phase < 1 ? phase : 2 - phase
-        let hue = -BeamSpecMD.hueRange + 2 * BeamSpecMD.hueRange * ping
+        let hue = -BeamSpecMD.hueRange + 2 * BeamSpecMD.hueRange * (1 - cos(.pi * phase)) / 2
         let op = dark ? BeamSpecMD.dark : BeamSpecMD.light
         let shape = NotchStripShape().path(in: rect)
         let ink: Color = dark ? .white : .black
@@ -85,60 +107,48 @@ struct NotchBeam: View {
                        with: .radialGradient(Gradient(colors: [col.opacity(alpha), col.opacity(0)]), center: .zero, startRadius: 0, endRadius: 1))
             }
         }
-        func window(_ c: inout GraphicsContext) {
-            var m = c
-            m.blendMode = .destinationIn
-            m.fill(Path(rect), with: .conicGradient(conic(BeamSpecMD.mask, rgb: .white, angle: 0), center: center, angle: startAngle))
-        }
-        func filters(_ c: inout GraphicsContext, hueShift: Bool) {
-            if hueShift { c.addFilter(.hueRotation(.degrees(hue))) }
+        func filters(_ c: inout GraphicsContext) {
+            c.addFilter(.hueRotation(.degrees(hue)))
             c.addFilter(.colorMatrix(matrix))
             c.addFilter(.saturation(op.4))
         }
+        // Inner edge fade scaled to the strip: ~0.2 × height so the glow hugs the border.
+        let fade = max(4, H * 0.2)
 
-        // Inner glow: full shape, blobs at 0.9 size / 0.45 alpha, inset shadow, conic window, edge fade.
+        // Inner glow: blobs at 0.9 size / 0.45 alpha plus inset shadow, kept to a feathered band along the
+        // border under the same arc-length window.
         context.drawLayer { c in
             c.opacity = op.1
-            filters(&c, hueShift: true)
+            filters(&c)
             blobs(&c, scale: 0.9, alpha: 0.45)
             var s = c
-            s.addFilter(.blur(radius: BeamSpecMD.innerShadowBlur / 2))
+            s.addFilter(.blur(radius: BeamSpecMD.innerShadowBlur / 3))
             s.stroke(shape, with: .color(ink.opacity(op.3)), lineWidth: 2)
-            window(&c)
             var m = c
             m.blendMode = .destinationIn
             m.drawLayer { e in
-                let k = BeamSpecMD.innerEdge
-                e.blendMode = .plusLighter
-                let solid = Color.white, clear = Color.white.opacity(0)
-                e.fill(Path(rect), with: .linearGradient(Gradient(colors: [solid, clear]), startPoint: .zero, endPoint: CGPoint(x: 0, y: k)))
-                e.fill(Path(rect), with: .linearGradient(Gradient(colors: [solid, clear]), startPoint: CGPoint(x: 0, y: H), endPoint: CGPoint(x: 0, y: H - k)))
-                e.fill(Path(rect), with: .linearGradient(Gradient(colors: [solid, clear]), startPoint: .zero, endPoint: CGPoint(x: k, y: 0)))
-                e.fill(Path(rect), with: .linearGradient(Gradient(colors: [solid, clear]), startPoint: CGPoint(x: W, y: 0), endPoint: CGPoint(x: W - k, y: 0)))
+                e.addFilter(.blur(radius: fade / 2))
+                strokeWindow(&e, path: shape, head: head, stops: BeamSpecMD.mask, color: .white, width: fade * 2)
             }
         }
-        // Stroke ring: blobs under the white conic highlight, in the 1pt border band, conic window.
+        // Stroke: blobs under the white highlight, in the border band, windowed by arc length.
         context.drawLayer { c in
             c.opacity = op.0
-            filters(&c, hueShift: true)
+            filters(&c)
             blobs(&c, scale: 1, alpha: 1)
-            c.fill(Path(rect), with: .conicGradient(conic(BeamSpecMD.white[dark]!, rgb: ink, angle: 0), center: center, angle: startAngle))
-            window(&c)
+            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.white[dark]!, color: ink, width: 3)
             var m = c
             m.blendMode = .destinationIn
-            m.stroke(shape, with: .color(.white), lineWidth: 3)
+            m.drawLayer { e in
+                strokeWindow(&e, path: shape, head: head, stops: BeamSpecMD.mask, color: .white, width: 3)
+            }
         }
-        // Bloom: the bright conic ring in the border band, blurred 8px.
+        // Bloom: the bright ring at the head, blurred 8px (spills inward; the top edge sits under the bezel).
         context.drawLayer { c in
             c.opacity = op.2
             c.addFilter(.blur(radius: BeamSpecMD.bloomBlur))
             c.addFilter(.colorMatrix(matrix))
-            c.drawLayer { r in
-                r.fill(Path(rect), with: .conicGradient(conic(BeamSpecMD.bloom[dark]!, rgb: ink, angle: 0), center: center, angle: startAngle))
-                var m = r
-                m.blendMode = .destinationIn
-                m.stroke(shape, with: .color(.white), lineWidth: 3)
-            }
+            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.bloom[dark]!, color: ink, width: 6)
         }
     }
 }

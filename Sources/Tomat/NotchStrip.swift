@@ -256,7 +256,7 @@ struct NotchStripView: View {
             fill: palette.fill,
             ink: palette.ink,
             accent: palette.accent,
-            beamActive: notchBeam && timer.isRunning && timer.phase == .focus
+            beamActive: notchBeam
                 && !ProcessInfo.processInfo.isLowPowerModeEnabled,
             beamDark: Theme.named(themeID).isDark
         )

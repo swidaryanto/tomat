@@ -553,7 +553,7 @@ private struct GeneralSection: View {
             }
             Toggle(isOn: $notchBeam) {
                 Label("Notch beam", systemImage: "light.max")
-                Text("A soft glow travels along the notch edge during focus.")
+                Text("A colorful glow travels around the notch edge.")
             }
             Toggle(isOn: $focusMusic) {
                 Label("Focus music", systemImage: "music.note")
