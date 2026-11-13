@@ -43,6 +43,20 @@ enum Snapshot {
         exit(0)
     }
 
+    /// `--music-debug <dir>`: starts Focus music the way a running timer does, logs the player page every
+    /// 3s for 45s (state + snapshot), then quits. Uses the real cookie store, so sign-in applies.
+    private static func runMusicDebug(to path: String) {
+        let dir = URL(fileURLWithPath: path)
+        UserDefaults.standard.set(true, forKey: Pref.focusMusic)
+        FocusMusic.shared.followTimer(running: true)
+        for i in 0..<15 {
+            RunLoop.main.run(until: Date().addingTimeInterval(3))
+            FocusMusic.shared.debugDump(to: dir, tag: String(format: "%02d", i))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        exit(0)
+    }
+
     /// `--orb-clip <dir>`: frame sequences of Orb and Dots on Graphite with a synthetic song,
     /// at real speed and at 0.25x (30 fps, 3s each), then quits. Used to make preview clips.
     private static func renderOrbClips(to path: String) {
@@ -134,6 +148,7 @@ enum Snapshot {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--notch-snapshot"), i + 1 < args.count { renderNotchPulses(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--orb-clip"), i + 1 < args.count { renderOrbClips(to: args[i + 1]) }
+        if let i = args.firstIndex(of: "--music-debug"), i + 1 < args.count { runMusicDebug(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--beam-clip"), i + 1 < args.count { renderBeamClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count { renderSettingsPages(to: args[i + 1]) }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }

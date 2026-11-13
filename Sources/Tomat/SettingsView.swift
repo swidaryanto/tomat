@@ -495,6 +495,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.focusMusic) private var focusMusic = false
     @AppStorage(Pref.youtubeHandle) private var youtubeHandle = ""
     @AppStorage(Pref.focusTrack) private var focusTrack = FocusMusic.tracks[0].id
+    @AppStorage(Pref.musicVolume) private var musicVolume = 0.6
     @AppStorage(Pref.pulseStyle) private var pulseStyle = PulseStyle.bars.rawValue
     @AppStorage(Pref.notchBeam) private var notchBeam = true
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
@@ -570,6 +571,19 @@ private struct GeneralSection: View {
                     Label("Track", systemImage: "music.note.list")
                 }
                 .onChange(of: focusTrack) { _, _ in FocusMusic.shared.changeTrack() }
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Slider(value: $musicVolume, in: 0...1)
+                            .frame(width: OpacityReadout.sliderWidth)
+                        Text("\(Int((musicVolume * 100).rounded()))%")
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .frame(width: OpacityReadout.width, alignment: .trailing)
+                    }
+                } label: {
+                    Label("Volume", systemImage: "speaker.wave.2")
+                }
+                .onChange(of: musicVolume) { _, _ in FocusMusic.shared.applyVolume() }
                 if youtubeHandle.isEmpty {
                     Button("Sign in to YouTube for no ads") { FocusMusic.shared.showSignIn() }
                 } else {

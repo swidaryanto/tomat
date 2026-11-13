@@ -55,6 +55,7 @@ enum Pref {
     static let focusMusic = "focusMusic"       // mocha. lofi in the notch
     static let notchBeam = "notchBeam"         // glow travelling along the notch edge during focus
     static let pulseStyle = "pulseStyle"       // notch pulse: "bars", "orb" or "dots"
+    static let musicVolume = "musicVolume"     // Focus music volume, 0…1
     static let focusTrack = "focusTrack"       // YouTube video ID of the chosen focus track
     static let youtubeHandle = "youtubeHandle" // "@handle" once signed in to YouTube, else ""
     static let floatOpacity = "floatOpacity"     // 0.2, 0.6, or 1: opacity while floating, until hovered
@@ -83,6 +84,7 @@ enum Pref {
             floatOpacity: 0.6,
             miniStyle: MiniStyle.device,
             focusMusic: false,
+            musicVolume: 0.6,
         ])
         migrateSideTabPreference(in: .standard)
     }

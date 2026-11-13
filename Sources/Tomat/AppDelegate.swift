@@ -62,6 +62,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #if DEV_TOOLS
         Snapshot.runIfRequested()
         ConceptRenderer.runIfRequested()
+        // `TOMAT_DEBUG_TIMER=<seconds>`: start the timer 4s after launch the way a play control does,
+        // reset it after <seconds>. For checking Focus music without touching the UI.
+        if let raw = ProcessInfo.processInfo.environment["TOMAT_DEBUG_TIMER"], let seconds = Double(raw) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { PomodoroTimer.shared.start() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4 + seconds) { PomodoroTimer.shared.reset() }
+        }
         #endif
 
         NSApp.mainMenu = makeMainMenu()

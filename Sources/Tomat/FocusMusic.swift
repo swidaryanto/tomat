@@ -29,6 +29,20 @@ final class FocusMusic {
         webView.load(URLRequest(url: URL(string: "https://www.youtube.com/watch?v=\(Self.videoID)")!))
     }
 
+    /// Settings volume, 0…1. The page's ad loop keeps <video>.volume at this outside ads.
+    static var volume: Double {
+        min(1, max(0, UserDefaults.standard.object(forKey: Pref.musicVolume) as? Double ?? 0.6))
+    }
+
+    private static var volumeJS: String {
+        "window.__tomatVol=\(volume); (function(){var v=document.querySelector('video'); var p=document.querySelector('.html5-video-player'); if(v&&!(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')))){v.volume=window.__tomatVol;}})();"
+    }
+
+    /// Volume slider moved: apply it to the playing page right away.
+    func applyVolume() {
+        webView?.evaluateJavaScript(Self.volumeJS)
+    }
+
     private(set) var isPlaying = false
     /// 9 band levels (0…1, bass to treble) from the playing song. Nil while paused or not yet analysing.
     private(set) var levels: [Double]?
@@ -64,7 +78,26 @@ final class FocusMusic {
         levels = values
     }
 
-    private init() {}
+    private init() {
+        if let dir = ProcessInfo.processInfo.environment["TOMAT_MUSIC_DEBUG"], !dir.isEmpty {
+            Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+                MainActor.assumeIsolated { FocusMusic.shared.debugDump(to: URL(fileURLWithPath: dir), tag: "tick") }
+            }
+        }
+    }
+
+    /// Writes the player page's state (and a snapshot) for `TOMAT_MUSIC_DEBUG` / `--music-debug`.
+    func debugDump(to dir: URL, tag: String) {
+        guard let webView else {
+            let line = "\(Date()) [\(tag)] isPlaying=\(isPlaying) no web view\n"
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let log = dir.appendingPathComponent("music.log")
+            if let h = try? FileHandle(forWritingTo: log) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
+            else { try? line.write(to: log, atomically: true, encoding: .utf8) }
+            return
+        }
+        MusicDebug.dump(webView, to: dir, tag: "\(tag) tap=\(tap.isRunning) levels=\(levels.map { String(format: "%.2f", $0.max() ?? 0) } ?? "nil")", isPlaying: isPlaying)
+    }
 
     /// The song follows the timer from anywhere: notch, main window, mini strip, hotkey.
     /// Called from the app's timer observer. The notch view used to do this alone, so with the
@@ -80,7 +113,7 @@ final class FocusMusic {
         isPlaying = true
         startTap()
         if let webView, loaded {
-            webView.evaluateJavaScript("window.__tomatWant=true; var v=document.querySelector('video'); if(v){v.loop=true; v.play();} if(window.__tomatCtx){window.__tomatCtx.resume();}")
+            webView.evaluateJavaScript(Self.volumeJS + "window.__tomatWant=true; var v=document.querySelector('video'); if(v){v.loop=true; v.play();} if(window.__tomatCtx){window.__tomatCtx.resume();}")
         } else if webView == nil {
             load()
         }
@@ -137,9 +170,9 @@ final class FocusMusic {
         guard let webView else { return }
         checkAccount(in: webView)
         // The player appears a moment after load; retry briefly.
-        let js = isPlaying
+        let js = Self.volumeJS + (isPlaying
             ? "window.__tomatWant=true; (function t(n){var v=document.querySelector('video'); if(v){v.loop=true; v.muted=false; v.play();} else if(n>0){setTimeout(function(){t(n-1)},500);}})(20)"
-            : "window.__tomatWant=false; var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}"
+            : "window.__tomatWant=false; var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}")
         webView.evaluateJavaScript(js)
     }
 
@@ -237,6 +270,7 @@ final class FocusMusic {
           document.querySelectorAll('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-ad-overlay-close-button').forEach(function(b){b.click();});
         } else {
           if(v.muted) v.muted=false;
+          if(window.__tomatVol!=null&&Math.abs(v.volume-window.__tomatVol)>0.001) v.volume=window.__tomatVol;
           if(window.__tomatWant&&v.paused) v.play();
           if(!window.__tomatWant&&!v.paused) v.pause();
         }
