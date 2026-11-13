@@ -188,7 +188,7 @@ struct NotchStripFace: View {
     var body: some View {
         ZStack {
             NotchStripShape().fill(fill)
-            NotchBeam(active: beamActive && !reduceMotion, dark: beamDark, tint: accent, at: beamAt)
+            NotchBeam(active: beamActive && !reduceMotion, dark: beamDark, at: beamAt)
             Group {
                 if title.isEmpty {
                     clock
