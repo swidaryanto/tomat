@@ -66,6 +66,14 @@ final class FocusMusic {
 
     private init() {}
 
+    /// The song follows the timer from anywhere: notch, main window, mini strip, hotkey.
+    /// Called from the app's timer observer. The notch view used to do this alone, so with the
+    /// notch not refreshing, a stopped timer left the song playing.
+    func followTimer(running: Bool) {
+        let want = running && UserDefaults.standard.bool(forKey: Pref.focusMusic)
+        if want && !isPlaying { play() } else if !want && isPlaying { pause() }
+    }
+
     func toggle() { isPlaying ? pause() : play() }
 
     func play() {
@@ -192,6 +200,8 @@ final class FocusMusic {
         guard accountProbe == nil else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        // Only reads the account. Never let YouTube's home page play anything.
+        config.mediaTypesRequiringUserActionForPlayback = .all
         let view = WKWebView(frame: .zero, configuration: config)
         view.customUserAgent = Self.userAgent
         let watcher = AccountWatcher(owner: self, once: true)
@@ -228,6 +238,7 @@ final class FocusMusic {
         } else {
           if(v.muted) v.muted=false;
           if(window.__tomatWant&&v.paused) v.play();
+          if(!window.__tomatWant&&!v.paused) v.pause();
         }
       },300);
     })();

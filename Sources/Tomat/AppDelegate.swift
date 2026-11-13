@@ -1363,6 +1363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func refreshChrome() {
+        FocusMusic.shared.followTimer(running: timer.isRunning)
         // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
         let sideMode = Pref.showsSideTab()
         let tabVisible = SideTabVisibility.shown(preferenceOn: sideMode, sessionActive: timer.isActive)
