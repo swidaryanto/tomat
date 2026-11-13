@@ -196,7 +196,7 @@ struct NotchStripFace: View {
                             .frame(maxWidth: isDefaultTitle ? nil : .infinity, alignment: .leading)
                         if isDefaultTitle {
                             Spacer(minLength: 0)
-                            NotchPulseBars(isRunning: isRunning, reduceMotion: reduceMotion, color: accent, idle: ink.opacity(0.5),
+                            NotchPulseBars(isRunning: isRunning, reduceMotion: reduceMotion, color: accent, idle: accent.opacity(0.45),
                                            levels: musicPlaying && !reduceMotion ? FocusMusic.shared.levels : nil)
                             Spacer(minLength: 0)
                         }
@@ -386,16 +386,23 @@ struct NotchPalette {
     let ink: Color
     let accent: Color
 
+    /// Background is a lighter tint of the theme's base; the pulse is a deeper shade of that same base.
     static func `for`(_ theme: Theme) -> NotchPalette {
+        let base: Color
+        let ink: Color
         switch theme.id {
-        case "midnight": NotchPalette(fill: theme.frame, ink: theme.text, accent: theme.playFace)
-        case "console": NotchPalette(fill: theme.frame, ink: theme.text, accent: theme.playFace)
-        case "consoleLight": NotchPalette(fill: theme.frame, ink: theme.text, accent: theme.playFace)
-        case "led": NotchPalette(fill: theme.frame, ink: Color(red: 1.0, green: 0.55, blue: 0.2), accent: Color(red: 1.0, green: 0.45, blue: 0.1))
-        case "radio": NotchPalette(fill: theme.frame, ink: theme.text, accent: Color(red: 0.86, green: 0.2, blue: 0.16))
-        case "pocket": NotchPalette(fill: theme.screen, ink: theme.text, accent: theme.playFace)
-        default: NotchPalette(fill: .black, ink: .white, accent: Color(red: 1.0, green: 0.45, blue: 0.36))
+        case "led": base = theme.frame; ink = Color(red: 1.0, green: 0.55, blue: 0.2)
+        case "pocket": base = theme.screen; ink = theme.text
+        case "midnight", "console", "consoleLight", "radio": base = theme.frame; ink = theme.text
+        default: base = .black; ink = .white
         }
+        return NotchPalette(fill: mix(base, .white, 0.3), ink: ink, accent: mix(base, .black, 0.55))
+    }
+
+    private static func mix(_ a: Color, _ b: Color, _ t: CGFloat) -> Color {
+        let ca = NSColor(a).usingColorSpace(.sRGB) ?? .black
+        let cb = NSColor(b).usingColorSpace(.sRGB) ?? .black
+        return Color(ca.blended(withFraction: t, of: cb) ?? ca)
     }
 }
 
