@@ -1,0 +1,14 @@
+Sources/Tomat/NotchBeam.swift
+  h_ff5c9f230e2674 29-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "faed12127a127f7c52de77b6b6cf0b106dd9db68",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
