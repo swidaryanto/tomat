@@ -27,7 +27,7 @@ enum Snapshot {
             let pal = NotchPalette.for(theme)
             let dir = URL(fileURLWithPath: path).appendingPathComponent(id)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            for i in 0..<186 {
+            for i in 0..<300 {
                 let t = Double(i) / 30
                 let v = NotchStripFace(title: "Task", time: "24:12", isDefaultTitle: true, isRunning: true,
                                        fill: pal.fill, ink: pal.ink, accent: pal.accent,

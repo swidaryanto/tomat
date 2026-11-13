@@ -26,8 +26,8 @@ private enum BeamSpecMD {
     // (stroke, inner, bloom, inset shadow alpha, saturation). Opacities are raised from the web md values
     // (dark 0.26/0.42/0.24, light 0.12/0.26/0.34) because the notch is ~6x smaller than the demo card and
     // the bloom can only spill inward; the stroke band is 1.5pt instead of 1pt for the same reason.
-    static let dark = (0.95, 0.6, 0.7, 0.27, 1.2)
-    static let light = (0.85, 0.4, 0.45, 0.14, 1.5)
+    static let dark = (0.8, 0.7, 0.75, 0.27, 1.2)
+    static let light = (0.7, 0.45, 0.5, 0.14, 1.5)
     static let turn = 1.96, hueRange = 30.0, huePeriod = 12.0, brightness = 1.3
     static let innerEdge = 28.0, innerShadowBlur = 9.0, bloomBlur = 8.0
 }
@@ -58,7 +58,7 @@ struct NotchBeam: View {
     /// window 30%..95% of a turn) are laid along a 25% stretch of the perimeter whose head sits at `head`.
     private static func strokeWindow(_ c: inout GraphicsContext, path: Path, head: Double, stops: [(Double, Double)],
                                      color: Color, width: CGFloat) {
-        let span = 0.25, n = 72
+        let span = 0.4, n = 96
         let lo = 0.30, hi = 0.95
         for i in 0..<n {
             let u0 = Double(i) / Double(n), u1 = Double(i + 1) / Double(n)
@@ -82,11 +82,21 @@ struct NotchBeam: View {
         return stops[stops.count - 1].1
     }
 
+    /// Lap fraction of the head at time t. Each 5s cycle cruises slowly for 3s (a quarter lap), then a
+    /// raised-cosine speed bump adds one full lap over 2s, so speed rises and falls with no jerk.
+    static func headPosition(_ t: Double) -> Double {
+        let P = 5.0, D = 2.0, a = P - D, slow = 0.25 / a
+        let cycle = floor(t / P), u = t - cycle * P
+        var pos = cycle * (slow * P + 1) + slow * u
+        if u > a { let x = u - a; pos += (2 / D) * (x / 2 - D / (4 * .pi) * sin(2 * .pi * x / D)) }
+        return pos - floor(pos)
+    }
+
     static func draw(_ context: inout GraphicsContext, size: CGSize, t: Double, dark: Bool) {
         let W = size.width, H = size.height
         let rect = CGRect(origin: .zero, size: size)
-        // Head position along the perimeter: constant speed around the border, one lap per 1.96s.
-        let head = (t / BeamSpecMD.turn).truncatingRemainder(dividingBy: 1)
+        // Head position along the perimeter: a slow cruise, then a fast lap every 5s (see headPosition).
+        let head = headPosition(t)
         // Hue ping-pong ±30° over 12s, eased (sine) at the turnarounds.
         let phase = (t / BeamSpecMD.huePeriod).truncatingRemainder(dividingBy: 2)
         let hue = -BeamSpecMD.hueRange + 2 * BeamSpecMD.hueRange * (1 - cos(.pi * phase)) / 2
@@ -112,8 +122,8 @@ struct NotchBeam: View {
             c.addFilter(.colorMatrix(matrix))
             c.addFilter(.saturation(op.4))
         }
-        // Inner edge fade scaled to the strip: ~0.2 × height so the glow hugs the border.
-        let fade = max(4, H * 0.2)
+        // Inner edge fade ~0.45 × height so the glow spreads in from the border like the reference md beam.
+        let fade = max(6, H * 0.45)
 
         // Inner glow: blobs at 0.9 size / 0.45 alpha plus inset shadow, kept to a feathered band along the
         // border under the same arc-length window.
@@ -148,7 +158,7 @@ struct NotchBeam: View {
             c.opacity = op.2
             c.addFilter(.blur(radius: BeamSpecMD.bloomBlur))
             c.addFilter(.colorMatrix(matrix))
-            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.bloom[dark]!, color: ink, width: 6)
+            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.bloom[dark]!, color: ink, width: 10)
         }
     }
 }
