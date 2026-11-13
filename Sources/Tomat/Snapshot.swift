@@ -56,9 +56,26 @@ enum Snapshot {
         // `TOMAT_MUSIC_QUIET=1`: no page reads until the end. Every read wakes the web process, which hides
         // the bug where WebKit suspends the hidden player before its audio starts.
         let quiet = ProcessInfo.processInfo.environment["TOMAT_MUSIC_QUIET"] == "1"
-        for i in 0..<15 {
+        let dumps = Int(ProcessInfo.processInfo.environment["TOMAT_MUSIC_DUMPS"] ?? "") ?? 15
+        // `TOMAT_MUSIC_EXERCISE=1`: change the volume at dump 8, switch track at 16, reload at 24. Overrides go
+        // in the volatile argument domain, so the user's saved volume and track are never touched.
+        let exercise = ProcessInfo.processInfo.environment["TOMAT_MUSIC_EXERCISE"] == "1"
+        func override(_ key: String, _ value: Any) {
+            var d = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            d[key] = value
+            UserDefaults.standard.setVolatileDomain(d, forName: UserDefaults.argumentDomain)
+        }
+        for i in 0..<dumps {
+            if exercise && i == 8 {
+                override(Pref.musicVolume, 0.35); FocusMusic.shared.applyVolume()
+            }
+            if exercise && i == 16 {
+                let other = FocusMusic.tracks.first { $0.id != FocusMusic.videoID } ?? FocusMusic.tracks[0]
+                override(Pref.focusTrack, other.id); FocusMusic.shared.changeTrack()
+            }
+            if exercise && i == 24 { FocusMusic.shared.debugReload() }
             RunLoop.main.run(until: Date().addingTimeInterval(3))
-            if !quiet || i == 14 { FocusMusic.shared.debugDump(to: dir, tag: String(format: "%02d", i)) }
+            if !quiet || i == dumps - 1 { FocusMusic.shared.debugDump(to: dir, tag: String(format: "%02d", i)) }
         }
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         exit(0)

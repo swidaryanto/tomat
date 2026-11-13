@@ -35,9 +35,30 @@ final class FocusMusic {
         min(1, max(0, UserDefaults.standard.object(forKey: Pref.musicVolume) as? Double ?? 0.6))
     }
 
+    /// Sets the level on the page: our locked <video>.volume plus YouTube's own player volume, so the
+    /// player's periodic resets land on the same value.
     private static var volumeJS: String {
-        "window.__tomatVol=\(volume); (function(){var v=document.querySelector('video'); var p=document.querySelector('.html5-video-player'); if(v&&!(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')))){v.volume=window.__tomatVol;}})();"
+        "window.__tomatVol=\(volume); if(window.__tomatSetVol){window.__tomatSetVol(window.__tomatVol);}else{var v=document.querySelector('video'); if(v){v.volume=window.__tomatVol;}}"
     }
+
+    /// Document start, before YouTube's scripts. YouTube's player re-applies its own volume (100%) to the
+    /// <video> every ~15s on a live stream, and on load, ads and quality changes. Our 300ms loop only put it
+    /// back a second or more later (timers in a hidden page are throttled), so the music jumped to full
+    /// volume again and again. Lock the setter instead: any write from the page lands on the Settings level.
+    private static let volumeLockJS = """
+    (function(){
+      var d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'volume');
+      if(!d||!d.set||window.__tomatSetVol) return;
+      Object.defineProperty(HTMLMediaElement.prototype,'volume',{configurable:true,enumerable:d.enumerable,get:d.get,
+        set:function(x){ var w=window.__tomatVol; d.set.call(this,(typeof w==='number')?w:x); }});
+      window.__tomatSetVol=function(x){
+        window.__tomatVol=x;
+        document.querySelectorAll('video,audio').forEach(function(m){ d.set.call(m,x); });
+        var mp=document.getElementById('movie_player');
+        if(mp&&mp.setVolume){ try{ mp.setVolume(Math.round(x*100)); }catch(e){} }
+      };
+    })();
+    """
 
     /// Volume slider moved: apply it to the playing page right away.
     func applyVolume() {
@@ -186,6 +207,8 @@ final class FocusMusic {
         }
     }
 
+    func debugReload() { reloadPlayer() }
+
     /// Fresh page for the current track. Keeps play/pause.
     fileprivate func reloadPlayer() {
         stuckChecks = 0
@@ -205,8 +228,11 @@ final class FocusMusic {
     }
 
     private static func installScripts(in controller: WKUserContentController, want: Bool) {
-        controller.addUserScript(WKUserScript(source: "window.__tomatWant=\(want); window.__tomatVol=\(volume);",
+        controller.addUserScript(WKUserScript(source: "window.__tomatWant=\(want); window.__tomatVol=\(volume);" + volumeLockJS,
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        if MusicDebug.enabled {
+            controller.addUserScript(WKUserScript(source: MusicDebug.traceJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         controller.addUserScript(WKUserScript(source: adSkipJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: analyserJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
@@ -346,7 +372,8 @@ final class FocusMusic {
     /// Without Premium, YouTube plays ads first. Mute them, skip them, and get back to the song.
     private static let adSkipJS = """
     (function(){
-      setInterval(function(){
+      var synced=-1;
+      function tick(){
         var p=document.querySelector('.html5-video-player'); var v=document.querySelector('video');
         if(!p||!v) return;
         if(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')){
@@ -355,11 +382,20 @@ final class FocusMusic {
           document.querySelectorAll('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-ad-overlay-close-button').forEach(function(b){b.click();});
         } else {
           if(v.muted) v.muted=false;
-          if(window.__tomatVol!=null&&Math.abs(v.volume-window.__tomatVol)>0.001) v.volume=window.__tomatVol;
+          var w=window.__tomatVol;
+          if(typeof w==='number'){
+            if(Math.abs(v.volume-w)>0.001) v.volume=w;
+            // Keep YouTube's own volume on the same level too (once per change; it's an API call).
+            var mp=document.getElementById('movie_player');
+            if(w!==synced&&mp&&mp.setVolume){ try{ mp.setVolume(Math.round(w*100)); if(mp.unMute) mp.unMute(); synced=w; }catch(e){} }
+          }
           if(window.__tomatWant&&v.paused) v.play();
           if(!window.__tomatWant&&!v.paused) v.pause();
         }
-      },300);
+      }
+      setInterval(tick,300);
+      // Media events aren't throttled like timers in a hidden page: catch ad starts and volume changes at once.
+      ['playing','volumechange','loadedmetadata','timeupdate'].forEach(function(e){ document.addEventListener(e,tick,true); });
     })();
     """
 
