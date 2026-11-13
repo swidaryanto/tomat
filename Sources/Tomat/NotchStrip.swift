@@ -145,6 +145,11 @@ struct NotchStripFace: View {
     var fill: Color = .black
     var ink: Color = .white
     var accent: Color = Color(red: 1.0, green: 0.45, blue: 0.36)
+    /// Border beam along the bottom edge (focus running, Settings on, no reduced motion).
+    var beamActive = false
+    var beamDark = true
+    /// Frozen beam time, for snapshots.
+    var beamAt: Double? = nil
     @State private var hovering = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -183,6 +188,7 @@ struct NotchStripFace: View {
     var body: some View {
         ZStack {
             NotchStripShape().fill(fill)
+            NotchBeam(active: beamActive && !reduceMotion, dark: beamDark, tint: accent, at: beamAt)
             Group {
                 if title.isEmpty {
                     clock
@@ -225,6 +231,7 @@ struct NotchStripView: View {
     @AppStorage(Pref.theme) private var themeID = "midnight"
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.focusMusic) private var focusMusic = false
+    @AppStorage(Pref.notchBeam) private var notchBeam = true
 
     private func syncMusic() {
         if focusMusic && timer.isRunning { FocusMusic.shared.play() } else { FocusMusic.shared.pause() }
@@ -248,7 +255,10 @@ struct NotchStripView: View {
             musicPlaying: FocusMusic.shared.isPlaying,
             fill: palette.fill,
             ink: palette.ink,
-            accent: palette.accent
+            accent: palette.accent,
+            beamActive: notchBeam && timer.isRunning && timer.phase == .focus
+                && !ProcessInfo.processInfo.isLowPowerModeEnabled,
+            beamDark: Theme.named(themeID).isDark
         )
         // The song follows the timer: running plays it, paused or stopped pauses it.
         .onAppear { syncMusic() }

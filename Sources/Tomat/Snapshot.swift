@@ -19,6 +19,30 @@ enum Snapshot {
     /// Views swap AppKit-backed controls (text fields, scroll views) for plain ones while rendering.
     private(set) static var isActive = false
 
+    /// `--beam-clip <dir>`: the running notch with the border beam on Graphite and Graphite Light,
+    /// 30 fps for 6.2s (two sweeps), then quits.
+    private static func renderBeamClips(to path: String) {
+        for id in ["console", "consoleLight"] {
+            let theme = Theme.named(id)
+            let pal = NotchPalette.for(theme)
+            let dir = URL(fileURLWithPath: path).appendingPathComponent(id)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for i in 0..<186 {
+                let t = Double(i) / 30
+                let v = NotchStripFace(title: "Task", time: "24:12", isDefaultTitle: true, isRunning: true,
+                                       fill: pal.fill, ink: pal.ink, accent: pal.accent,
+                                       beamActive: true, beamDark: theme.isDark, beamAt: t)
+                    .padding(8).background(Color(white: theme.isDark ? 0.18 : 0.85))
+                let r = ImageRenderer(content: v); r.scale = 4
+                if let img = r.nsImage, let tiff = img.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: dir.appendingPathComponent(String(format: "f%03d.png", i)))
+                }
+            }
+        }
+        exit(0)
+    }
+
     /// `--orb-clip <dir>`: frame sequences of Orb and Dots on Graphite with a synthetic song,
     /// at real speed and at 0.25x (30 fps, 3s each), then quits. Used to make preview clips.
     private static func renderOrbClips(to path: String) {
@@ -110,6 +134,7 @@ enum Snapshot {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--notch-snapshot"), i + 1 < args.count { renderNotchPulses(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--orb-clip"), i + 1 < args.count { renderOrbClips(to: args[i + 1]) }
+        if let i = args.firstIndex(of: "--beam-clip"), i + 1 < args.count { renderBeamClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count { renderSettingsPages(to: args[i + 1]) }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let dir = URL(fileURLWithPath: args[i + 1])

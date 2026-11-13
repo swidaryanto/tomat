@@ -496,6 +496,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.youtubeHandle) private var youtubeHandle = ""
     @AppStorage(Pref.focusTrack) private var focusTrack = FocusMusic.tracks[0].id
     @AppStorage(Pref.pulseStyle) private var pulseStyle = PulseStyle.bars.rawValue
+    @AppStorage(Pref.notchBeam) private var notchBeam = true
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
     @State private var launchAtLoginRevision = 0
     @State private var launchAtLoginError: String?
@@ -549,6 +550,10 @@ private struct GeneralSection: View {
             } label: {
                 Label("Pulse", systemImage: "waveform")
                 Text("How the notch moves with the timer and music.")
+            }
+            Toggle(isOn: $notchBeam) {
+                Label("Notch beam", systemImage: "light.max")
+                Text("A soft glow travels along the notch edge during focus.")
             }
             Toggle(isOn: $focusMusic) {
                 Label("Focus music", systemImage: "music.note")
