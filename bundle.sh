@@ -37,6 +37,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSAudioCaptureUsageDescription</key><string>Tomat listens to its focus music so the notch pulse can follow the song.</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>NSHumanReadableCopyright</key><string>© 2026 M. Septian Widaryanto</string>

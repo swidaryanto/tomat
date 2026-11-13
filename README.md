@@ -8,6 +8,7 @@ A Pomodoro timer that lives in the macOS menu bar. Each theme draws the timer as
 - **Task list**: give each task its own time box; ticking one off moves the timer on to the next. The list's tooltip shows how many focus sessions and minutes you've logged today; that count resets at midnight.
 - **Focus mode**: while a session runs the list folds away to a "Now / Up next" strip. Shrink the window and it becomes a compact mini strip.
 - **Side tab**: while a session is running or paused, a small tab sits on the right edge of the screen (on by default; turn it off in Settings). Click it to open the task list; click again to hide the window. The floating mini strip stays hidden while the tab is up.
+- **Notch strip**: a black strip centered on the top edge of the screen, with the current task on the left and the timer on the right. It stays above the menu bar, on every Space, and over full-screen apps.
 - **Overtime**: when time runs out the timer keeps counting, so you can discard or include the extra minutes.
 - **Themes**: Midnight, Graphite, Graphite Light, LED, Radio and Stopwatch.
 - **Global shortcut**: ⌃⌥Space starts and pauses the timer from anywhere (⇧⌘Space or ⌃⌥P in Settings).
@@ -34,7 +35,7 @@ Tomat has no Dock icon: click its timer icon in the menu bar to open it (it show
 swift test
 ```
 
-Same toolchain as `./bundle.sh`. The suite covers the timer (phases, task handoff, the 5 minute minimum, auto-complete, and today's stats resetting at midnight) and the side tab (when it shows, where it sits, and how it shares the screen with the mini strip).
+Same toolchain as `./bundle.sh`. The suite covers the timer (phases, task handoff, the 5 minute minimum, auto-complete, and today's stats resetting at midnight), the side tab (when it shows, where it sits, and how it shares the screen with the mini strip), and the notch strip (where it sits, and the shape of its corners).
 
 ### App Store build
 
@@ -56,6 +57,7 @@ The snapshot has no title bar, so the ••• menu appears to overlap the devi
 | Path | What's in it |
 |---|---|
 | `Sources/Tomat/AppDelegate.swift` | Menu bar item, main window, window sizing |
+| `Sources/Tomat/NotchStrip.swift` | The black strip on the top edge of the screen |
 | `Sources/Tomat/PomodoroTimer.swift` | Timer, phases and tasks |
 | `Sources/Tomat/Theme.swift` | Theme colours and layouts |
 | `Sources/Tomat/DeviceView.swift` | The timer "hardware" for each theme, and the mini strip |

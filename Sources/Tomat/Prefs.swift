@@ -45,10 +45,16 @@ enum Pref {
         static let device = "device"
         static let minimal = "minimal"
         static let sideTab = "sideTab"
+        static let notch = "notch"
+
+        static func showsNotch(_ style: String) -> Bool { style == notch }
 
         static func showsSideTab(_ style: String) -> Bool { style == sideTab }
     }
 
+    static let focusMusic = "focusMusic"       // mocha. lofi in the notch
+    static let focusTrack = "focusTrack"       // YouTube video ID of the chosen focus track
+    static let youtubeHandle = "youtubeHandle" // "@handle" once signed in to YouTube, else ""
     static let floatOpacity = "floatOpacity"     // 0.2, 0.6, or 1: opacity while floating, until hovered
     /// The only opacities the slider allows. Older saved values snap to the nearest of these on read.
     static let floatOpacityStops: [Double] = [0.2, 0.6, 1.0]
@@ -74,6 +80,7 @@ enum Pref {
             floatOnTop: "running",
             floatOpacity: 0.6,
             miniStyle: MiniStyle.device,
+            focusMusic: false,
         ])
         migrateSideTabPreference(in: .standard)
     }

@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
 
-/// Owns the menu bar item and the two windows (main timer + settings).
+/// Owns the menu bar item, the timer windows, and the notch strip.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSWindowDelegate {
     private(set) static weak var shared: AppDelegate?
@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var settingsAppearanceObservers: [NSObjectProtocol] = []
     private let settingsToolbar = SettingsTitleToolbar()
     private var sideTab: SideTabController?
+    private var notch: NotchStripController?
     /// The mini strip was hidden because the side tab took its place.
     private var miniSuppressed = false
     /// The user opened the window from the side tab, so the next tick must not hide it again.
@@ -56,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
         Pref.registerDefaults()
+        // Keep Settings' "Signed in as @handle" current.
+        if UserDefaults.standard.bool(forKey: Pref.focusMusic) { FocusMusic.shared.refreshAccount() }
         #if DEV_TOOLS
         Snapshot.runIfRequested()
         ConceptRenderer.runIfRequested()
@@ -65,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         setUpStatusItem()
         mainWindow = makeMainWindow()
         sideTab = SideTabController()
+        notch = NotchStripController()
         watchTitleBarDoubleClicks()
         watchHover()
         observeTimer()
@@ -73,7 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         watchSystemAppearance()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { AppDelegate.shared?.sideTab?.relayout() }
+            MainActor.assumeIsolated {
+                AppDelegate.shared?.sideTab?.relayout()
+                AppDelegate.shared?.notch?.relayout()
+            }
         }
 
         timer.onSessionStart = { [weak self] in self?.noteSessionStarted() }
@@ -130,6 +137,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             showExpandedList()
             return
         }
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+    }
+
+    /// Notch click: the full main window (clock, controls, tasks), never the shrunk device. Click again hides it.
+    func toggleMainFromNotch() {
+        guard geniePhase == .idle else { return }
+        if mainWindow.isVisible, mainWindow.alphaValue > CGFloat(0.5) {
+            if presentingExpandedList { releaseExpandedList() }
+            mainWindow.orderOut(nil)
+            return
+        }
+        holdListOpen()
+        withoutAnimation {
+            self.mainWindow.alphaValue = CGFloat(1)
+            self.applyLayout(animate: false)
+        }
+        updateMiniState()
         NSApp.activate(ignoringOtherApps: true)
         mainWindow.makeKeyAndOrderFront(nil)
     }
@@ -1147,6 +1172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             && !presentingExpandedList
             && WindowLayout.current == .focus
             && mainWindow.frame.height < timerNaturalSize.height - 0.5
+        // Notch mode: the notch is the mini strip, so the floating one never shows.
+        if mini, Pref.MiniStyle.showsNotch(UserDefaults.standard.string(forKey: Pref.miniStyle) ?? ""), mainWindow.isVisible {
+            mainWindow.orderOut(nil)
+        }
         guard WindowState.shared.isMini != mini else { return }
         WindowState.shared.isMini = mini
         // The strip has no title bar (its buttons are hidden): cancel the title bar's inset so
@@ -1334,6 +1363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func refreshChrome() {
+        FocusMusic.shared.followTimer(running: timer.isRunning)
         // Running or paused (elapsed banked). Idle — including a break that hasn't been started — hides it.
         let sideMode = Pref.showsSideTab()
         let tabVisible = SideTabVisibility.shown(preferenceOn: sideMode, sessionActive: timer.isActive)
@@ -1344,7 +1374,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // Keep the task list mounted so focus mode cannot install the mini-strip frame.
             let tasks: WindowLayout? = .tasks
             if WindowLayout.forced != tasks { WindowLayout.forced = .tasks }
-        } else if presentingExpandedList && !tabVisible {
+        } else if presentingExpandedList && !tabVisible
+                    && !Pref.MiniStyle.showsNotch(UserDefaults.standard.string(forKey: Pref.miniStyle) ?? "") {
+            // Notch mode has no side tab, so a list opened from the notch stays open.
             releaseExpandedList()
         } else if SideTabChrome.keepsExpandedList(presentingExpandedList: presentingExpandedList) {
             let tasks: WindowLayout? = .tasks
