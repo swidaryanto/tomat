@@ -19,10 +19,64 @@ enum Snapshot {
     /// Views swap AppKit-backed controls (text fields, scroll views) for plain ones while rendering.
     private(set) static var isActive = false
 
+    /// `--orb-clip <dir>`: frame sequences of Orb and Dots on Graphite with a synthetic song,
+    /// at real speed and at 0.25x (30 fps, 3s each), then quits. Used to make preview clips.
+    private static func renderOrbClips(to path: String) {
+        let g = NotchPalette.for(Theme.named("console"))
+        for st in [OrbState.listening, .breathing] {
+            for (tag, rate) in [("1x", 1.0), ("025x", 0.25)] {
+                let dir = URL(fileURLWithPath: path).appendingPathComponent("\(st.rawValue)-\(tag)")
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let clock = OrbClock()
+                let preset = resolvePreset(st, .px20)
+                for i in 0..<90 {
+                    let t = Double(i) / 30 * rate
+                    let beat = pow(max(0, cos(t * Double.pi * 2 * 2)), 6)   // 120 bpm kick
+                    let bands = (bass: 0.3 + 0.6 * beat, mid: 0.5 + 0.3 * sin(t * 1.7), treble: 0.4 + 0.4 * sin(t * 5.3))
+                    let look = clock.step(now: t, live: t < 2.2 * rate || rate < 1, bands: bands, reduceMotion: false,
+                                          ring: st == .breathing)
+                    let v = Canvas { context, _ in
+                        NotchThinkingOrb.draw(&context, state: st, preset: preset, look: look, tint: g.accent)
+                    }
+                    .frame(width: 26, height: NotchThinkingOrb.side).padding(.vertical, 5).background(g.fill)
+                    let r = ImageRenderer(content: v); r.scale = 8
+                    if let img = r.nsImage, let tiff = img.tiffRepresentation,
+                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        try? png.write(to: dir.appendingPathComponent(String(format: "f%03d.png", i)))
+                    }
+                }
+            }
+        }
+        exit(0)
+    }
+
     /// `--notch-snapshot <dir>`: the notch in each pulse style, running, for a few themes, then quits.
     private static func renderNotchPulses(to path: String) {
         let dir = URL(fileURLWithPath: path)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Every thought-orb state at notch size, a few instants each, on Graphite.
+        let g = NotchPalette.for(Theme.named("console"))
+        for st in OrbState.allCases {
+            for (k, t) in [0.4, 1.3, 2.6].enumerated() {
+                let p = resolvePreset(st, .px20)
+                let v = Canvas { context, _ in
+                    let base = OrbSize.px20.value
+                    let zoom = NotchThinkingOrb.side / base
+                    context.translateBy(x: 13 - base * zoom / 2, y: 5)
+                    context.scaleBy(x: zoom, y: zoom)
+                    for d in orbFrame(p, size: base, t: t * p.speed).dots {
+                        context.fill(Path(ellipseIn: CGRect(x: d.x - d.r, y: d.y - d.r, width: d.r * 2, height: d.r * 2)),
+                                     with: .color(g.accent.opacity(d.a * (0.3 + 0.7 * (1 - d.white)))))
+                    }
+                }
+                .frame(width: 26, height: 28).background(g.fill)
+                let r = ImageRenderer(content: v); r.scale = 8
+                if let img = r.nsImage, let tiff = img.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: dir.appendingPathComponent("state-\(st.rawValue)-\(k).png"))
+                }
+            }
+        }
         let music: [Double] = [0.9, 0.8, 0.6, 0.5, 0.45, 0.35, 0.3, 0.2, 0.15]
         for style in PulseStyle.allCases {
             override(Pref.pulseStyle, style.rawValue)
@@ -55,6 +109,7 @@ enum Snapshot {
     static func runIfRequested() {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--notch-snapshot"), i + 1 < args.count { renderNotchPulses(to: args[i + 1]) }
+        if let i = args.firstIndex(of: "--orb-clip"), i + 1 < args.count { renderOrbClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count { renderSettingsPages(to: args[i + 1]) }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let dir = URL(fileURLWithPath: args[i + 1])
