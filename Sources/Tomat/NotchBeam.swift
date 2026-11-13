@@ -26,8 +26,8 @@ private enum BeamSpecMD {
     // (stroke, inner, bloom, inset shadow alpha, saturation). Opacities are raised from the web md values
     // (dark 0.26/0.42/0.24, light 0.12/0.26/0.34) because the notch is ~6x smaller than the demo card and
     // the bloom can only spill inward; the stroke band is 1.5pt instead of 1pt for the same reason.
-    static let dark = (0.35, 0.6, 0.6, 0.27, 1.2)
-    static let light = (0.3, 0.45, 0.4, 0.14, 1.5)
+    static let dark = (0.4, 0.7, 0.6, 0.27, 1.2)
+    static let light = (0.35, 0.5, 0.4, 0.14, 1.5)
     static let turn = 1.96, hueRange = 30.0, huePeriod = 12.0, brightness = 1.3
     static let innerEdge = 28.0, innerShadowBlur = 9.0, bloomBlur = 8.0
 }
@@ -58,7 +58,7 @@ struct NotchBeam: View {
     /// window 30%..95% of a turn) are laid along a 25% stretch of the perimeter whose head sits at `head`.
     private static func strokeWindow(_ c: inout GraphicsContext, path: Path, head: Double, stops: [(Double, Double)],
                                      color: Color, width: CGFloat) {
-        let span = 0.4, n = 96
+        let span = 0.28, n = 96
         let lo = 0.30, hi = 0.95
         for i in 0..<n {
             let u0 = Double(i) / Double(n), u1 = Double(i + 1) / Double(n)
@@ -122,9 +122,9 @@ struct NotchBeam: View {
             c.addFilter(.colorMatrix(matrix))
             c.addFilter(.saturation(op.4))
         }
-        // Inner glow reaches ~0.9 × height so the light spreads into the strip as a soft glow, not an edge line;
+        // Inner glow reaches ~0.5 × height (balanced: a soft glow near the edge, the middle stays clear) so the light spreads into the strip as a soft glow, not an edge line;
         // the crisp stroke is kept faint (user preference).
-        let fade = max(10, H * 0.9)
+        let fade = max(8, H * 0.5)
 
         // Inner glow: blobs at 0.9 size / 0.45 alpha plus inset shadow, kept to a feathered band along the
         // border under the same arc-length window.
@@ -159,7 +159,7 @@ struct NotchBeam: View {
             c.opacity = op.2
             c.addFilter(.blur(radius: BeamSpecMD.bloomBlur))
             c.addFilter(.colorMatrix(matrix))
-            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.bloom[dark]!, color: ink, width: 16)
+            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.bloom[dark]!, color: ink, width: 10)
         }
     }
 }
