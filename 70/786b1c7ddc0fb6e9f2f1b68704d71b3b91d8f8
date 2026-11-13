@@ -1,0 +1,25 @@
+Sources/Tomat/NotchStrip.swift
+  s_a5f1ef79be309b::t_0a4d83d86a9111 148-152,191,234,258-261
+Sources/Tomat/Prefs.swift
+  s_a5f1ef79be309b::t_0dc0c81e9fa1af 56
+Sources/Tomat/SettingsView.swift
+  s_a5f1ef79be309b::t_361eb00e60569b 499,554-557
+Sources/Tomat/Snapshot.swift
+  s_a5f1ef79be309b::t_19d583bedfd223 22-45,137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "70786b1c7ddc0fb6e9f2f1b68704d71b3b91d8f8",
+  "prompts": {},
+  "sessions": {
+    "s_a5f1ef79be309b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "facdfd58-1b7b-4ff2-bd85-4bb118079144",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
