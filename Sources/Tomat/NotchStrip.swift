@@ -333,7 +333,20 @@ final class NotchStripController {
 }
 
 
-/// Nine short bars that pulse in a wave while the timer runs.
+/// The notch pulse look, picked in Settings › General.
+enum PulseStyle: String, CaseIterable {
+    case bars, orb, dots
+    var name: String {
+        switch self {
+        case .bars: "Bars"
+        case .orb: "Orb"
+        case .dots: "Dots"
+        }
+    }
+}
+
+/// The notch pulse in the chosen style. Bars, Orb and Dots all follow the same nine
+/// bass-to-treble levels while music plays, and a gentle timer wave otherwise.
 struct NotchPulseBars: View {
     let isRunning: Bool
     let reduceMotion: Bool
@@ -341,8 +354,17 @@ struct NotchPulseBars: View {
     var idle: Color = Color.white.opacity(0.5)
     /// Live band levels (0…1, bass to treble) while focus music plays. Nil: the timer wave.
     var levels: [Double]? = nil
+    @AppStorage(Pref.pulseStyle) private var style = PulseStyle.bars.rawValue
 
     var body: some View {
+        switch PulseStyle(rawValue: style) ?? .bars {
+        case .bars: bars
+        case .orb: NotchPulseOrb(isRunning: isRunning, reduceMotion: reduceMotion, color: color, idle: idle, levels: levels)
+        case .dots: NotchPulseDots(isRunning: isRunning, reduceMotion: reduceMotion, color: color, idle: idle, levels: levels)
+        }
+    }
+
+    @ViewBuilder private var bars: some View {
         if let levels, levels.count >= 9 {
             HStack(spacing: 1.5) {
                 ForEach(0..<9, id: \.self) { i in
@@ -379,6 +401,99 @@ struct NotchPulseBars: View {
     }
 }
 
+
+/// Music energy in three bands (bass, mid, treble), 0…1, from the nine levels.
+/// Without music: a soft breathing wave while the timer runs, still at rest.
+private func pulseBands(_ levels: [Double]?, t: Double, running: Bool, still: Bool) -> (bass: Double, mid: Double, treble: Double) {
+    if let levels, levels.count >= 9 {
+        func avg(_ r: Range<Int>) -> Double { min(1, pow(r.map { levels[$0] }.reduce(0, +) / Double(r.count), 0.8) * 1.35) }
+        return (avg(0..<3), avg(3..<6), avg(6..<9))
+    }
+    guard running, !still else { return (0.35, 0.35, 0.35) }
+    func w(_ phase: Double) -> Double { (sin(t * 3.4 - phase) + 1) / 2 }
+    return (w(0), w(1.1), w(2.2))
+}
+
+/// A glowing orb: it swells with the bass, its halo flares with the mids, and a bright
+/// highlight swirls around it, faster with the treble.
+struct NotchPulseOrb: View {
+    let isRunning: Bool
+    let reduceMotion: Bool
+    let color: Color
+    let idle: Color
+    let levels: [Double]?
+
+    var body: some View {
+        let live = levels != nil || (isRunning && !reduceMotion)
+        TimelineView(.animation(paused: !live)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            let b = pulseBands(levels, t: t, running: isRunning, still: reduceMotion)
+            let tint = live ? color : idle
+            let size = 6.5 + 3.5 * b.bass
+            let spin = Angle.degrees((t * (90 + 260 * b.treble)).truncatingRemainder(dividingBy: 360))
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.35 * b.mid + 0.1))
+                    .frame(width: size + 6 * b.mid, height: size + 6 * b.mid)
+                    .blur(radius: 2.5)
+                Circle()
+                    .fill(RadialGradient(colors: [tint.opacity(1), tint.opacity(0.55)],
+                                         center: .center, startRadius: 0, endRadius: size / 2))
+                    .frame(width: size, height: size)
+                // A soft glint that circles inside the orb, faster with the treble.
+                Circle()
+                    .fill(.white.opacity(0.8))
+                    .frame(width: size * 0.42, height: size * 0.42)
+                    .blur(radius: size * 0.09)
+                    .offset(x: cos(spin.radians) * size * 0.2, y: sin(spin.radians) * size * 0.2)
+                    .frame(width: size, height: size)
+                    .mask(Circle())
+                    .blendMode(.plusLighter)
+                    .opacity(live ? 0.35 + 0.5 * b.treble : 0)
+            }
+            .shadow(color: live ? tint.opacity(0.8 * b.bass) : .clear, radius: 3 * b.bass)
+            .frame(width: 26, height: 10)
+        }
+    }
+}
+
+/// Five glowing dots that bounce and brighten, bass on the left to treble on the right.
+struct NotchPulseDots: View {
+    let isRunning: Bool
+    let reduceMotion: Bool
+    let color: Color
+    let idle: Color
+    let levels: [Double]?
+
+    var body: some View {
+        let live = levels != nil || (isRunning && !reduceMotion)
+        TimelineView(.animation(paused: !live)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2.5) {
+                ForEach(0..<5, id: \.self) { i in
+                    let w = level(i, t: t)
+                    Circle()
+                        .fill(live ? color : idle)
+                        .frame(width: 2.5 + 1.8 * w, height: 2.5 + 1.8 * w)
+                        .offset(y: live ? -3 * w + 1.5 : 0)
+                        .opacity(live ? 0.45 + 0.55 * w : 1)
+                        .shadow(color: live ? color.opacity(0.9 * w) : .clear, radius: 2.5 * w)
+                }
+            }
+            .frame(width: 26, height: 10)
+        }
+    }
+
+    /// Pairs of the nine bands per dot while music plays; a travelling hop on the timer.
+    private func level(_ i: Int, t: Double) -> Double {
+        if let levels, levels.count >= 9 {
+            let a = levels[min(8, i * 2)], b = levels[min(8, i * 2 + 1)]
+            return min(1, pow((a + b) / 2, 0.8) * 1.35)
+        }
+        guard isRunning, !reduceMotion else { return 0.4 }
+        return max(0, sin(t * 4.2 - Double(i) * 0.7))
+    }
+}
 
 /// The notch in each theme's colors: its body, its text, and the accent the bars pulse in.
 struct NotchPalette {

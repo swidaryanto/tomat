@@ -495,6 +495,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.focusMusic) private var focusMusic = false
     @AppStorage(Pref.youtubeHandle) private var youtubeHandle = ""
     @AppStorage(Pref.focusTrack) private var focusTrack = FocusMusic.tracks[0].id
+    @AppStorage(Pref.pulseStyle) private var pulseStyle = PulseStyle.bars.rawValue
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
     @State private var launchAtLoginRevision = 0
     @State private var launchAtLoginError: String?
@@ -540,6 +541,14 @@ private struct GeneralSection: View {
             } label: {
                 Label("Mini strip", systemImage: "rectangle.compress.vertical")
                 Text("Minimal shows only the screen; Side tab tucks the timer on the screen edge.")
+            }
+            Picker(selection: $pulseStyle) {
+                ForEach(PulseStyle.allCases, id: \.rawValue) { style in
+                    Text(style.name).tag(style.rawValue)
+                }
+            } label: {
+                Label("Pulse", systemImage: "waveform")
+                Text("How the notch moves with the timer and music.")
             }
             Toggle(isOn: $focusMusic) {
                 Label("Focus music", systemImage: "music.note")

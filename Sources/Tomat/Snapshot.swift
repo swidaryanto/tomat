@@ -19,8 +19,42 @@ enum Snapshot {
     /// Views swap AppKit-backed controls (text fields, scroll views) for plain ones while rendering.
     private(set) static var isActive = false
 
+    /// `--notch-snapshot <dir>`: the notch in each pulse style, running, for a few themes, then quits.
+    private static func renderNotchPulses(to path: String) {
+        let dir = URL(fileURLWithPath: path)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let music: [Double] = [0.9, 0.8, 0.6, 0.5, 0.45, 0.35, 0.3, 0.2, 0.15]
+        for style in PulseStyle.allCases {
+            override(Pref.pulseStyle, style.rawValue)
+            for id in ["console", "midnight", "pocket"] {
+                let p = NotchPalette.for(Theme.named(id))
+                for (name, levels) in [("timer", nil as [Double]?), ("music", music)] {
+                    let face = HStack(spacing: 8) {
+                        Text("Task").font(.system(size: 11, weight: .semibold))
+                        Spacer(minLength: 0)
+                        NotchPulseBars(isRunning: true, reduceMotion: false, color: p.accent, idle: p.accent.opacity(0.45), levels: levels)
+                        Spacer(minLength: 0)
+                        Text("24:51").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(p.ink)
+                    .padding(.horizontal, 14)
+                    .frame(width: 186, height: 28)
+                    .background(NotchStripShape().fill(p.fill))
+                    let r = ImageRenderer(content: face)
+                    r.scale = 4
+                    if let img = r.nsImage, let tiff = img.tiffRepresentation,
+                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        try? png.write(to: dir.appendingPathComponent("\(style.rawValue)-\(id)-\(name).png"))
+                    }
+                }
+            }
+        }
+        exit(0)
+    }
+
     static func runIfRequested() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--notch-snapshot"), i + 1 < args.count { renderNotchPulses(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count { renderSettingsPages(to: args[i + 1]) }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let dir = URL(fileURLWithPath: args[i + 1])
