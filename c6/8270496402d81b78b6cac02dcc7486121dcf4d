@@ -1,0 +1,14 @@
+Sources/Tomat/MetalButton.swift
+  h_ff5c9f230e2674 9-11,279,298,307,504-506,511,513-514,519,521-524,536-566,681,740-741
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c68270496402d81b78b6cac02dcc7486121dcf4d",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
