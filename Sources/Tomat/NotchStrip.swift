@@ -393,7 +393,18 @@ struct NotchPalette {
         case "midnight", "console", "consoleLight", "led", "radio": theme.frame
         default: .black
         }
-        return NotchPalette(fill: mix(base, .white, 0.3), ink: mix(base, .black, 0.75), accent: mix(base, .black, 0.55))
+        let fill = mix(base, .white, 0.3)
+        // Same hue as the background, richer and darker: dark yellow on light yellow, not black.
+        return NotchPalette(fill: fill, ink: shade(fill, darker: 0.33), accent: shade(fill, darker: 0.58))
+    }
+
+    private static func shade(_ c: Color, darker k: CGFloat) -> Color {
+        let ns = NSColor(c).usingColorSpace(.sRGB) ?? .black
+        var h: CGFloat = 0, sat: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ns.getHue(&h, saturation: &sat, brightness: &b, alpha: &a)
+        // Pale tints carry little saturation; boost it so the dark shade still reads as the hue.
+        let richer = sat < 0.04 ? sat : min(1, sat * 2.6 + 0.15)
+        return Color(NSColor(hue: h, saturation: richer, brightness: b * k, alpha: 1))
     }
 
     private static func mix(_ a: Color, _ b: Color, _ t: CGFloat) -> Color {
