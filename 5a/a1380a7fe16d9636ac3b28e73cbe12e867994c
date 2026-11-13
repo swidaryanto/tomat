@@ -1,0 +1,24 @@
+Sources/Tomat/AppDelegate.swift
+  h_ff5c9f230e2674 65-70
+Sources/Tomat/FocusMusic.swift
+  h_ff5c9f230e2674 32-45,81-100,116,173,175,273
+Sources/Tomat/MusicDebug.swift
+  h_ff5c9f230e2674 1-35
+Sources/Tomat/Prefs.swift
+  h_ff5c9f230e2674 58,87
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 498,574-586
+Sources/Tomat/Snapshot.swift
+  h_ff5c9f230e2674 46-59,151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5aa1380a7fe16d9636ac3b28e73cbe12e867994c",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
