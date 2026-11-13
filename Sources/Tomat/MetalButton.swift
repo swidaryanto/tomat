@@ -6,9 +6,9 @@ import simd
 
 // Liquid-metal add button.
 //
-// A port of Libraries.dev metal-fx v2 (MetalFxKit, MIT, (c) 2026 Jakub Antalik): the circle and
-// button variants (surface fill, 2pt/1pt liquid-metal band, dark hairline, rim, inner-shadow
-// hairline, wandering halo). The material is Paper Shaders' `liquidMetal` fragment stage
+// A port of Libraries.dev metal-fx v2 (MetalFxKit, MIT, (c) 2026 Jakub Antalik): the `MetalBadge`
+// look (white body under full-body liquid metal, white core under the label, inset white glows,
+// hairline and top rim) with MetalFx's wandering halo around it. The material is Paper Shaders' `liquidMetal` fragment stage
 // (Apache-2.0, paper-design/shaders), as ported by MetalFxKit.
 //
 // SwiftUI `ShaderLibrary` needs a compiled .metallib, which SwiftPM cannot build without Xcode,
@@ -276,7 +276,7 @@ final class MetalButtonRenderer {
         let m = LiquidMetalMaterial.preset(p.style, dark: p.dark)
         let radius = min(p.size.width, p.size.height) / 2
         let ring: Float = p.circle ? 2 : 1
-        let map = SheetMapping(size: p.size, shaderScale: p.circle ? 1.3 : 1.6)
+        let map = SheetMapping(size: p.size, shaderScale: 1.6)
         let h = halo.tick(time: time * Double(m.speed), size: p.size, radius: radius, material: m, mapping: map)
         let canvas = SIMD2<Float>(Float(p.size.width + 2 * p.margin), Float(p.size.height + 2 * p.margin))
         let rim: SIMD4<Float> = p.dark ? SIMD4(1, 1, 1, 0.1) : SIMD4(0, 0, 0, 0.06)
@@ -295,7 +295,7 @@ final class MetalButtonRenderer {
             rim,
             SIMD4(Float(h.point.x), Float(h.point.y), Float(h.tangent), h.opacity),
             SIMD4(Float(m.speed), 0, 0, max(1, 7.8 * ratio)),
-            SIMD4(1, p.dark ? (p.circle ? 0.45 : 0.3) : 0.1, p.circle && p.size.width <= 44 ? 1 : 0, 0),
+            SIMD4(0, p.dark ? 0.4 : 0.22, 0.8, 0.49),
         ]
     }
 
@@ -304,7 +304,7 @@ final class MetalButtonRenderer {
         switch (style, dark) {
         case (.silver, true): return SIMD4(0.96, 0.97, 1.0, 1)
         case (.gold, true): return SIMD4(1.0, 0.84, 0.52, 1)
-        case (_, true): return SIMD4(0.70, 0.85, 1.0, 1)
+        case (_, true): return SIMD4(0.84, 0.91, 1.0, 1)
         case (.silver, false): return SIMD4(0.36, 0.38, 0.44, 1)
         case (.gold, false): return SIMD4(0.62, 0.46, 0.16, 1)
         case (_, false): return SIMD4(0.22, 0.48, 0.92, 1)
@@ -501,41 +501,27 @@ static inline float segDist(float2 p, float2 a, float2 b) {
 static inline float blurStroke(float d, float w, float s) { return 1.0 - ss(w * 0.5 - 1.2 * s - 0.3, w * 0.5 + 1.2 * s + 0.3, d); }
 
 fragment float4 lmFragment(VOut in [[stage_in]], constant float4 *u [[buffer(0)]]) {
+    // metal-fx v2 MetalBadge: white body, full-body liquid metal at 80%, a clean white core under the
+    // label (radial ellipse 49%, solid to 46%), two inset white glows (8.333pt, 41%), a 0.833pt white
+    // hairline at 50%, a 0.833pt top rim at 78%, and the wandering halo outside the ring.
     float scale = u[2].x;
     float2 p = in.position.xy / scale;           // canvas points, y down
     float2 q = p - u[0].zw;                      // box points
     float2 size = u[1].xy;
-    float radius = u[1].z, ring = u[1].w;
+    float radius = u[1].z;
     float aa = 1.0 / scale;
-    float d = sdRound(q - size * 0.5, size * 0.5, radius);
+    float2 c = size * 0.5;
+    float d = sdRound(q - c, c, radius);
     float inside = clamp(0.5 - d / aa, 0.0, 1.0);
-    float innerCov = clamp(0.5 - (d + ring) / aa, 0.0, 1.0);
-    float band = inside * (1.0 - innerCov);
     bool dark = u[7].w > 0.5;
 
     float4 col = float4(0.0);
-    // Light themes: a soft contact shadow so the white face lifts off the panel.
+    // Light themes: a soft contact shadow so the body lifts off the panel.
     if (!dark) {
-        float ds = sdRound(q - float2(0.0, 1.5) - size * 0.5, size * 0.5, radius);
-        col = over(col, float3(0.0), 0.13 * (1.0 - ss(-1.0, 5.0, ds)) * (1.0 - inside));
+        float ds = sdRound(q - float2(0.0, 1.5) - c, c, radius);
+        col = over(col, float3(0.0), 0.16 * (1.0 - ss(-1.0, 5.0, ds)));
     }
-    // Surface under the content.
-    col = over(col, u[8].rgb, u[8].a * inside);
-    // Liquid-metal band.
-    if (band > 0.0) {
-        float2 uv = u[3].xy + q * u[3].zw;
-        float3 m = material(uv, u[2].y * u[11].x, u[5], u[6].x, u[6].y, u[6].z, u[6].w, u[7].x, u[7].y, u[7].z);
-        m += 1.0 / 256.0 * (fract(sin(dot(0.014 * in.position.xy, float2(12.9898, 78.233))) * 43758.5453123) - 0.5);
-        col = over(col, m, band * u[2].z);
-    }
-    // Dark hairline just outside the circle.
-    if (u[12].y > 0.0) {
-        float hair = clamp(0.5 - (d - 1.0) / aa, 0.0, 1.0) * (1.0 - inside);
-        col = over(col, float3(0.0), hair * u[12].y);
-    }
-    // Rim tint over the band.
-    col = over(col, u[9].rgb, u[9].a * band);
-    // Wandering halo: blurred strokes along a short piece of the edge at the hotspot.
+    // Wandering halo, behind the body.
     float hop = u[10].w;
     if (hop > 0.001) {
         float2 hp = u[10].xy;
@@ -547,32 +533,37 @@ fragment float4 lmFragment(VOut in [[stage_in]], constant float4 *u [[buffer(0)]
         h = h + (1.0 - h) * 0.595 * blurStroke(sd, 15.6, 4.8);
         h = h + (1.0 - h) * 0.70 * blurStroke(sd, 7.2, 2.1);
         h = h + (1.0 - h) * 0.70 * blurStroke(sd, 3.0, 0.9);
-        // Catch-light right on the band.
-        float xd = segDist(q, hp - tg * hl * 0.4, hp + tg * hl * 0.4);
-        float x = 0.85 * blurStroke(xd, 1.33, 0.67);
-        x = x + (1.0 - x) * blurStroke(xd, 0.67, 0.45);
-        float maskK = 0.5 + 0.5 * band;          // halo shows at half strength off the band
-        if (dark) {
-            float3 tint = u[4].rgb;
-            col = over(col, tint, clamp(h * hop * 0.7 * maskK, 0.0, 1.0));
-            col = over(col, float3(1.0), clamp(x * hop * band, 0.0, 1.0));
-        } else {
-            float3 tint = u[4].rgb;
-            col = over(col, tint, clamp(h * hop * 0.30 * maskK, 0.0, 1.0));
-            col = over(col, float3(1.0), clamp(x * hop * band * 0.8, 0.0, 1.0));
-        }
+        col = over(col, u[4].rgb, clamp(h * hop * (dark ? 0.7 : 0.35), 0.0, 1.0));
     }
-    // Inner-shadow hairline: the band minus itself shifted 1pt down, white 90%.
-    if (u[12].x > 0.0) {
-        float d2 = sdRound(q - float2(0.0, 1.0) - size * 0.5, size * 0.5, radius);
-        float in2 = clamp(0.5 - d2 / (aa + 0.5), 0.0, 1.0);
-        float inn2 = clamp(0.5 - (d2 + ring) / (aa + 0.5), 0.0, 1.0);
-        float band2 = in2 * (1.0 - inn2);
-        float rimA = band * (1.0 - band2) * (dark ? 0.9 : 0.75);
-        col = over(col, float3(1.0), rimA);
+    if (inside <= 0.0) {
+        // Thin darker outline just outside the body.
+        float hair = clamp(0.5 - (d - 0.75) / aa, 0.0, 1.0);
+        return over(col, float3(0.0), hair * u[12].y);
     }
-    // bgra8Unorm target: swizzle happens in the attachment, return rgba.
-    return col;
+    // Body: white, then the material over all of it.
+    float4 body = float4(1.0);
+    float2 uv = u[3].xy + q * u[3].zw;
+    float3 m = material(uv, u[2].y * u[11].x, u[5], u[6].x, u[6].y, u[6].z, u[6].w, u[7].x, u[7].y, u[7].z);
+    m += 1.0 / 256.0 * (fract(sin(dot(0.014 * in.position.xy, float2(12.9898, 78.233))) * 43758.5453123) - 0.5);
+    body = over(body, m, u[2].z * u[12].z);
+    // Clean white core under the label.
+    float e = length((q - c) / (size * u[12].w));
+    body = over(body, float3(1.0), 0.94 * (1.0 - clamp((e - 0.46) / 0.54, 0.0, 1.0)));
+    // Two inset white glows.
+    float din = max(-d, 0.0);
+    float g = 0.41 * 0.6 * (1.0 - ss(0.0, 8.333, din));
+    body = over(body, float3(1.0), g);
+    body = over(body, float3(1.0), g);
+    // 0.833pt white hairline at 50%, and the top rim (body minus itself shifted 0.833pt down) at 78%.
+    float hairIn = 1.0 - clamp(0.5 - (d + 0.833) / aa, 0.0, 1.0);
+    body = over(body, float3(1.0), 0.5 * hairIn);
+    float d2 = sdRound(q - float2(0.0, 0.833) - c, c, radius);
+    float shifted = clamp(0.5 - d2 / aa, 0.0, 1.0);
+    body = over(body, float3(1.0), 0.78 * (1.0 - shifted));
+    // Darker outline on the very edge pixel, so the body never melts into a light panel.
+    float edge = 1.0 - clamp(0.5 - (d + 0.6) / aa, 0.0, 1.0);
+    if (!dark) { body = over(body, float3(0.0), edge * u[12].y * 0.6); }
+    return over(col, body.rgb / max(body.a, 1e-4), body.a * inside);
 }
 """#
 }
@@ -687,7 +678,7 @@ private struct MetalButtonLayer: NSViewRepresentable {
     }
 }
 
-/// The metal face behind a button's label: surface, band, rim and halo. Overflows by `margin`.
+/// The metal face behind a button's label: badge body, rims and halo. Overflows by `margin`.
 struct MetalButtonFace: View {
     var style: AddButtonStyle
     var dark: Bool
@@ -746,8 +737,8 @@ struct AddTaskButtonLabel: View {
     /// Metal falls back to Classic when the GPU pipeline could not be built.
     private var metal: Bool { style != .classic && MetalButtonRenderer.shared.isAvailable }
     private var glyph: Color {
-        guard metal else { return .white }
-        return theme.isDark ? Color(white: 0.96) : Color(white: 0.13)
+        // MetalBadge's label colour, #323232, on the white core.
+        metal ? Color(red: 0x32 / 255.0, green: 0x32 / 255.0, blue: 0x32 / 255.0) : .white
     }
 
     var body: some View {
