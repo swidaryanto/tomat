@@ -1,0 +1,16 @@
+Sources/Tomat/FocusMusic.swift
+  h_ff5c9f230e2674 19,28,37,58,61,83-84,93-143,176-184
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 538-540
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "01191a0f3045e11c8cbbd100146c2b8d42d2e83e",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
