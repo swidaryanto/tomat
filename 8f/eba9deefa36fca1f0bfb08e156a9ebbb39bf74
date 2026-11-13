@@ -1,0 +1,26 @@
+Sources/Tomat/AppDelegate.swift
+  h_ff5c9f230e2674 65-70
+Sources/Tomat/FocusMusic.swift
+  h_ff5c9f230e2674 29,33-47,83-102,117-122,125,131,133,137-213,218,234,258,260,358,427-445
+Sources/Tomat/MusicDebug.swift
+  h_ff5c9f230e2674 1-35
+Sources/Tomat/NotchBeam.swift
+  h_ff5c9f230e2674 43
+Sources/Tomat/Prefs.swift
+  h_ff5c9f230e2674 59,88
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 507,575-592,608-620
+Sources/Tomat/Snapshot.swift
+  h_ff5c9f230e2674 77-97,189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8feba9deefa36fca1f0bfb08e156a9ebbb39bf74",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
