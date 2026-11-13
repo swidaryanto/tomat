@@ -17,6 +17,33 @@ final class FocusMusic {
     @ObservationIgnored private var host: NSWindow?
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var signInWindow: NSWindow?
+    @ObservationIgnored private lazy var tap = MusicTap { values in
+        Task { @MainActor in FocusMusic.shared.tapLevels(values) }
+    }
+    @ObservationIgnored private var tapRetry: Timer?
+
+    /// Real song levels from the audio tap. Retries until WebKit's audio process is playing.
+    private func startTap() {
+        tapRetry?.invalidate()
+        if tap.start() { return }
+        tapRetry = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
+            MainActor.assumeIsolated {
+                guard FocusMusic.shared.isPlaying else { t.invalidate(); return }
+                if FocusMusic.shared.tap.start() { t.invalidate() }
+            }
+        }
+    }
+
+    private func stopTap() {
+        tapRetry?.invalidate()
+        tapRetry = nil
+        tap.stop()
+    }
+
+    fileprivate func tapLevels(_ values: [Double]) {
+        guard isPlaying else { return }
+        levels = values
+    }
 
     private init() {}
 
@@ -24,6 +51,7 @@ final class FocusMusic {
 
     func play() {
         isPlaying = true
+        startTap()
         if let webView, loaded {
             webView.evaluateJavaScript("window.__tomatWant=true; var v=document.querySelector('video'); if(v){v.loop=true; v.play();} if(window.__tomatCtx){window.__tomatCtx.resume();}")
         } else if webView == nil {
@@ -33,6 +61,7 @@ final class FocusMusic {
 
     func pause() {
         isPlaying = false
+        stopTap()
         levels = nil
         webView?.evaluateJavaScript("window.__tomatWant=false; var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}")
     }
@@ -40,6 +69,7 @@ final class FocusMusic {
     /// Toggle turned off in Settings: stop and drop the page.
     func stop() {
         isPlaying = false
+        stopTap()
         levels = nil
         webView?.stopLoading()
         webView?.loadHTMLString("", baseURL: nil)
@@ -88,6 +118,7 @@ final class FocusMusic {
     fileprivate func receive(_ value: Any) {
         guard isPlaying, let arr = value as? [Double], arr.count == 9 else { return }
         // WebKit hides YouTube's audio from Web Audio and reports silence. Fall back to the timer wave then.
+        guard !tap.isRunning else { return }
         levels = (arr.max() ?? 0) > 0.01 ? arr : nil
     }
 
