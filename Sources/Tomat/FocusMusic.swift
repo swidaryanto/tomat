@@ -108,6 +108,7 @@ final class FocusMusic {
     fileprivate func didLoad() {
         loaded = true
         guard let webView else { return }
+        checkAccount(in: webView)
         // The player appears a moment after load; retry briefly.
         let js = isPlaying
             ? "window.__tomatWant=true; (function t(n){var v=document.querySelector('video'); if(v){v.loop=true; v.muted=false; v.play();} else if(n>0){setTimeout(function(){t(n-1)},500);}})(20)"
@@ -130,6 +131,9 @@ final class FocusMusic {
         config.websiteDataStore = .default()
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 640), configuration: config)
         view.customUserAgent = Self.userAgent
+        let watcher = AccountWatcher(owner: self)
+        view.navigationDelegate = watcher
+        objc_setAssociatedObject(view, &AccountWatcher.key, watcher, .OBJC_ASSOCIATION_RETAIN)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 640),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "Sign in to YouTube"
@@ -152,6 +156,43 @@ final class FocusMusic {
         stop()
         if wasPlaying { play() }
     }
+
+    /// Reads the signed-in YouTube handle from a loaded youtube.com page and saves it for Settings.
+    /// "" means signed out.
+    fileprivate func checkAccount(in view: WKWebView) {
+        guard view.url?.host?.hasSuffix("youtube.com") == true else { return }
+        view.callAsyncJavaScript(Self.accountJS, arguments: [:], in: nil, in: .page) { result in
+            guard case .success(let value) = result, let handle = value as? String else { return }
+            UserDefaults.standard.set(handle, forKey: Pref.youtubeHandle)
+        }
+    }
+
+    /// Settings opened: re-check the account in a throwaway page so the handle stays current.
+    @ObservationIgnored private var accountProbe: WKWebView?
+    func refreshAccount() {
+        guard accountProbe == nil else { return }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.customUserAgent = Self.userAgent
+        let watcher = AccountWatcher(owner: self, once: true)
+        view.navigationDelegate = watcher
+        objc_setAssociatedObject(view, &AccountWatcher.key, watcher, .OBJC_ASSOCIATION_RETAIN)
+        accountProbe = view
+        view.load(URLRequest(url: URL(string: "https://www.youtube.com/")!))
+    }
+
+    fileprivate func probeDone() { accountProbe = nil }
+
+    private static let accountJS = """
+    try {
+      const r = await fetch('/getAccountSwitcherEndpoint', {credentials: 'include'});
+      const t = await r.text();
+      const m = t.match(/"channelHandle":\\{"simpleText":"(@[^"]+)"/) || t.match(/"(@[A-Za-z0-9._-]{3,})"/);
+      if (m) return m[1];
+    } catch (e) {}
+    return document.cookie.indexOf('SAPISID') >= 0 ? 'your account' : '';
+    """
 
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -211,6 +252,19 @@ final class FocusMusic {
         init(owner: FocusMusic) { self.owner = owner }
         func windowWillClose(_ notification: Notification) {
             MainActor.assumeIsolated { owner?.signInClosed() }
+        }
+    }
+
+    private final class AccountWatcher: NSObject, WKNavigationDelegate {
+        nonisolated(unsafe) static var key: UInt8 = 0
+        weak var owner: FocusMusic?
+        let once: Bool
+        init(owner: FocusMusic, once: Bool = false) { self.owner = owner; self.once = once }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            MainActor.assumeIsolated {
+                owner?.checkAccount(in: webView)
+                if once { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.owner?.probeDone() } }
+            }
         }
     }
 

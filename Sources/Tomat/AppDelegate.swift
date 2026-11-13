@@ -57,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
         Pref.registerDefaults()
+        // Keep Settings' "Signed in as @handle" current.
+        if UserDefaults.standard.bool(forKey: Pref.focusMusic) { FocusMusic.shared.refreshAccount() }
         #if DEV_TOOLS
         Snapshot.runIfRequested()
         ConceptRenderer.runIfRequested()

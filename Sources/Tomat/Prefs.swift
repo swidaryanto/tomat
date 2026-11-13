@@ -53,6 +53,7 @@ enum Pref {
     }
 
     static let focusMusic = "focusMusic"       // mocha. lofi in the notch
+    static let youtubeHandle = "youtubeHandle" // "@handle" once signed in to YouTube, else ""
     static let floatOpacity = "floatOpacity"     // 0.2, 0.6, or 1: opacity while floating, until hovered
     /// The only opacities the slider allows. Older saved values snap to the nearest of these on read.
     static let floatOpacityStops: [Double] = [0.2, 0.6, 1.0]

@@ -484,6 +484,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.miniStyle) private var miniStyle = Pref.MiniStyle.device
     @AppStorage(Pref.focusMusic) private var focusMusic = false
+    @AppStorage(Pref.youtubeHandle) private var youtubeHandle = ""
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
     @State private var launchAtLoginRevision = 0
     @State private var launchAtLoginError: String?
@@ -535,8 +536,17 @@ private struct GeneralSection: View {
                 Text("mocha. lofi plays while the timer runs.")
             }
             .onChange(of: focusMusic) { _, on in if !on { FocusMusic.shared.stop() } }
+            .onAppear { if focusMusic { FocusMusic.shared.refreshAccount() } }
             if focusMusic {
-                Button("Sign in to YouTube for no ads") { FocusMusic.shared.showSignIn() }
+                if youtubeHandle.isEmpty {
+                    Button("Sign in to YouTube for no ads") { FocusMusic.shared.showSignIn() }
+                } else {
+                    HStack {
+                        Text("Signed in as \(youtubeHandle)").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Change") { FocusMusic.shared.showSignIn() }
+                    }
+                }
             }
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
