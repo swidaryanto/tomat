@@ -387,7 +387,13 @@ struct NotchPalette {
     let accent: Color
 
     /// Background is a lighter tint of the theme's base; the pulse and text are deeper shades of that same base.
+    /// Dark themes: a near-black body, with text and pulse in the theme's main-window button color
+    /// (red on Graphite, brass on Midnight). A button too dark to read on black uses its icon color.
     static func `for`(_ theme: Theme) -> NotchPalette {
+        if theme.isDark {
+            let button = brightness(theme.playFace) > 0.35 ? theme.playFace : theme.playIcon
+            return NotchPalette(fill: Color(white: 0.035), ink: button, accent: button)
+        }
         let base: Color = switch theme.id {
         case "pocket": theme.screen
         case "midnight", "console", "consoleLight", "led", "radio": theme.frame
@@ -396,6 +402,13 @@ struct NotchPalette {
         let fill = mix(base, .white, 0.3)
         // Same hue as the background, richer and darker: dark yellow on light yellow, not black.
         return NotchPalette(fill: fill, ink: shade(fill, darker: 0.33), accent: shade(fill, darker: 0.58))
+    }
+
+    private static func brightness(_ c: Color) -> CGFloat {
+        let ns = NSColor(c).usingColorSpace(.sRGB) ?? .black
+        var h: CGFloat = 0, sat: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ns.getHue(&h, saturation: &sat, brightness: &b, alpha: &a)
+        return b
     }
 
     private static func shade(_ c: Color, darker k: CGFloat) -> Color {
