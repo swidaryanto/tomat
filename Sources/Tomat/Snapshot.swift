@@ -47,11 +47,18 @@ enum Snapshot {
     /// 3s for 45s (state + snapshot), then quits. Uses the real cookie store, so sign-in applies.
     private static func runMusicDebug(to path: String) {
         let dir = URL(fileURLWithPath: path)
+        // Optional `TOMAT_MUSIC_DELAY=<seconds>`: sit idle first, like an app left open before the timer starts.
+        if let raw = ProcessInfo.processInfo.environment["TOMAT_MUSIC_DELAY"], let delay = Double(raw) {
+            RunLoop.main.run(until: Date().addingTimeInterval(delay))
+        }
         UserDefaults.standard.set(true, forKey: Pref.focusMusic)
         FocusMusic.shared.followTimer(running: true)
+        // `TOMAT_MUSIC_QUIET=1`: no page reads until the end. Every read wakes the web process, which hides
+        // the bug where WebKit suspends the hidden player before its audio starts.
+        let quiet = ProcessInfo.processInfo.environment["TOMAT_MUSIC_QUIET"] == "1"
         for i in 0..<15 {
             RunLoop.main.run(until: Date().addingTimeInterval(3))
-            FocusMusic.shared.debugDump(to: dir, tag: String(format: "%02d", i))
+            if !quiet || i == 14 { FocusMusic.shared.debugDump(to: dir, tag: String(format: "%02d", i)) }
         }
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         exit(0)

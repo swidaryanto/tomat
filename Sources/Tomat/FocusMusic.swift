@@ -26,6 +26,7 @@ final class FocusMusic {
         guard let webView else { return }
         loaded = false
         levels = nil
+        refreshStateScript()
         webView.load(URLRequest(url: URL(string: "https://www.youtube.com/watch?v=\(Self.videoID)")!))
     }
 
@@ -40,6 +41,7 @@ final class FocusMusic {
 
     /// Volume slider moved: apply it to the playing page right away.
     func applyVolume() {
+        refreshStateScript()
         webView?.evaluateJavaScript(Self.volumeJS)
     }
 
@@ -112,24 +114,108 @@ final class FocusMusic {
     func play() {
         isPlaying = true
         startTap()
-        if let webView, loaded {
-            webView.evaluateJavaScript(Self.volumeJS + "window.__tomatWant=true; var v=document.querySelector('video'); if(v){v.loop=true; v.play();} if(window.__tomatCtx){window.__tomatCtx.resume();}")
-        } else if webView == nil {
+        if let webView {
+            // Even while the page is still loading: the document-start script carries the wish into
+            // the new page, and this reaches the page if it is already there.
+            refreshStateScript()
+            webView.evaluateJavaScript(Self.volumeJS + Self.playJS)
+        } else {
             load()
         }
+        startWatchdog()
     }
 
     func pause() {
         isPlaying = false
         stopTap()
+        stopWatchdog()
         levels = nil
+        refreshStateScript()
         webView?.evaluateJavaScript("window.__tomatWant=false; var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}")
+    }
+
+    private static let playJS = "window.__tomatWant=true; (function(){var p=document.querySelector('.html5-video-player'); var v=document.querySelector('video'); if(window.__tomatCtx&&window.__tomatCtx.state!=='running'){window.__tomatCtx.resume();} if(!v) return 'none'; var ad=p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')); v.loop=true; if(!ad){ if(v.muted) v.muted=false; if(v.paused) v.play(); } return (ad?'ad ':'')+(v.paused?'paused ':'')+v.readyState+' '+v.currentTime;})()"
+
+    // MARK: Watchdog
+
+    /// While the timer runs, check the page every few seconds and nudge it back to playing.
+    /// Why: the player window is hidden, so WebKit treats the page as background and suspends its
+    /// process ~3s after the last script call unless it has already registered "View is playing audio".
+    /// A live stream that is slow to start (or a muted ad) loses that race and stays frozen and silent.
+    /// Each script call here wakes the process, so playback gets going and the audio keeps it awake.
+    /// If the song has not moved for ~20s (stuck page, dead load, crashed web process), reload it.
+    @ObservationIgnored private var watchdog: Timer?
+    @ObservationIgnored private var lastProgress = ""
+    @ObservationIgnored private var stuckChecks = 0
+
+    private func startWatchdog() {
+        guard watchdog == nil else { return }
+        #if DEV_TOOLS
+        if ProcessInfo.processInfo.environment["TOMAT_MUSIC_NO_WATCHDOG"] == "1" { return }
+        #endif
+        stuckChecks = 0
+        lastProgress = ""
+        let t = Timer(timeInterval: 4, repeats: true) { _ in
+            MainActor.assumeIsolated { FocusMusic.shared.checkPlayback() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watchdog = t
+    }
+
+    private func stopWatchdog() {
+        watchdog?.invalidate()
+        watchdog = nil
+    }
+
+    private func checkPlayback() {
+        guard isPlaying else { stopWatchdog(); return }
+        guard let webView else { load(); return }
+        webView.evaluateJavaScript(Self.volumeJS + Self.playJS) { [weak self] result, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isPlaying else { return }
+                let state = result as? String ?? "error"
+                // Ads move too; only a frozen position (or no page at all) counts as stuck.
+                if state == self.lastProgress || state == "none" || state == "error" || state.hasPrefix("paused") {
+                    self.stuckChecks += 1
+                } else {
+                    self.stuckChecks = 0
+                }
+                self.lastProgress = state
+                if self.stuckChecks >= 5 { self.reloadPlayer() }
+            }
+        }
+    }
+
+    /// Fresh page for the current track. Keeps play/pause.
+    fileprivate func reloadPlayer() {
+        stuckChecks = 0
+        lastProgress = ""
+        guard let webView else { if isPlaying { load() }; return }
+        loaded = false
+        refreshStateScript()
+        webView.load(URLRequest(url: URL(string: "https://www.youtube.com/watch?v=\(Self.videoID)")!))
+    }
+
+    /// `window.__tomatWant` / `__tomatVol` as a document-start script, so a page that loads (or reloads)
+    /// knows what it should do before YouTube's player starts, without waiting for didFinish.
+    private func refreshStateScript() {
+        guard let controller = webView?.configuration.userContentController else { return }
+        controller.removeAllUserScripts()
+        Self.installScripts(in: controller, want: isPlaying)
+    }
+
+    private static func installScripts(in controller: WKUserContentController, want: Bool) {
+        controller.addUserScript(WKUserScript(source: "window.__tomatWant=\(want); window.__tomatVol=\(volume);",
+                                              injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: adSkipJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: analyserJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 
     /// Toggle turned off in Settings: stop and drop the page.
     func stop() {
         isPlaying = false
         stopTap()
+        stopWatchdog()
         levels = nil
         webView?.stopLoading()
         webView?.loadHTMLString("", baseURL: nil)
@@ -145,8 +231,7 @@ final class FocusMusic {
         config.websiteDataStore = .default()
         let levelsHandler = LevelsHandler(owner: self)
         config.userContentController.add(levelsHandler, name: "levels")
-        config.userContentController.addUserScript(WKUserScript(source: Self.adSkipJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        config.userContentController.addUserScript(WKUserScript(source: Self.analyserJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        Self.installScripts(in: config.userContentController, want: isPlaying)
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 270), configuration: config)
         view.customUserAgent = Self.userAgent
         let delegate = Loader(owner: self)
@@ -338,6 +423,25 @@ final class FocusMusic {
         init(owner: FocusMusic) { self.owner = owner }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             MainActor.assumeIsolated { owner?.didLoad() }
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            MainActor.assumeIsolated { owner?.loadFailed() }
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            MainActor.assumeIsolated { owner?.loadFailed() }
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated { owner?.loadFailed() }
+        }
+    }
+
+    /// Load failed or WebKit dropped the page's process: try again in a few seconds while the timer runs.
+    fileprivate func loadFailed() {
+        loaded = false
+        guard isPlaying else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.isPlaying else { return }
+            self.reloadPlayer()
         }
     }
 }

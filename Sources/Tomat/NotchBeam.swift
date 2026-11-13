@@ -40,7 +40,7 @@ struct NotchBeam: View {
     @State private var paused = true
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: at == nil && paused)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: at == nil && paused)) { ctx in
             let t = at ?? ctx.date.timeIntervalSinceReferenceDate
             Canvas { context, size in Self.draw(&context, size: size, t: t, dark: dark) }
         }

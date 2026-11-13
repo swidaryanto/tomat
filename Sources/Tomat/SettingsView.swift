@@ -556,6 +556,24 @@ private struct GeneralSection: View {
                 Label("Notch beam", systemImage: "light.max")
                 Text("A colorful glow travels around the notch edge.")
             }
+            Toggle(isOn: $menuBarTask) {
+                Label("Show task in menu bar", systemImage: "menubar.rectangle")
+            }
+            Toggle(isOn: $autoCompleteTasks) {
+                Label("Tick off task when its session ends", systemImage: "checkmark.circle")
+            }
+            // SMAppService.mainApp (macOS 13+). Status is read from the service, not stored in Prefs.
+            Toggle(isOn: launchAtLogin) {
+                Label("Launch at login", systemImage: "power")
+                if let launchAtLoginError {
+                    Text(launchAtLoginError)
+                } else if launchAtLoginStatus == .requiresApproval {
+                    Text("Approve Tomat in System Settings → General → Login Items.")
+                }
+            }
+        }
+        // Focus music and everything that belongs to it, in a card of its own.
+        Section {
             Toggle(isOn: $focusMusic) {
                 Label("Focus music", systemImage: "music.note")
                 Text("Lofi plays while the timer runs.")
@@ -592,21 +610,6 @@ private struct GeneralSection: View {
                         Spacer()
                         Button("Change") { FocusMusic.shared.showSignIn() }
                     }
-                }
-            }
-            Toggle(isOn: $menuBarTask) {
-                Label("Show task in menu bar", systemImage: "menubar.rectangle")
-            }
-            Toggle(isOn: $autoCompleteTasks) {
-                Label("Tick off task when its session ends", systemImage: "checkmark.circle")
-            }
-            // SMAppService.mainApp (macOS 13+). Status is read from the service, not stored in Prefs.
-            Toggle(isOn: launchAtLogin) {
-                Label("Launch at login", systemImage: "power")
-                if let launchAtLoginError {
-                    Text(launchAtLoginError)
-                } else if launchAtLoginStatus == .requiresApproval {
-                    Text("Approve Tomat in System Settings → General → Login Items.")
                 }
             }
         }
