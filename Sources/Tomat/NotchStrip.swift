@@ -386,17 +386,14 @@ struct NotchPalette {
     let ink: Color
     let accent: Color
 
-    /// Background is a lighter tint of the theme's base; the pulse is a deeper shade of that same base.
+    /// Background is a lighter tint of the theme's base; the pulse and text are deeper shades of that same base.
     static func `for`(_ theme: Theme) -> NotchPalette {
-        let base: Color
-        let ink: Color
-        switch theme.id {
-        case "led": base = theme.frame; ink = Color(red: 1.0, green: 0.55, blue: 0.2)
-        case "pocket": base = theme.screen; ink = theme.text
-        case "midnight", "console", "consoleLight", "radio": base = theme.frame; ink = theme.text
-        default: base = .black; ink = .white
+        let base: Color = switch theme.id {
+        case "pocket": theme.screen
+        case "midnight", "console", "consoleLight", "led", "radio": theme.frame
+        default: .black
         }
-        return NotchPalette(fill: mix(base, .white, 0.3), ink: ink, accent: mix(base, .black, 0.55))
+        return NotchPalette(fill: mix(base, .white, 0.3), ink: mix(base, .black, 0.75), accent: mix(base, .black, 0.55))
     }
 
     private static func mix(_ a: Color, _ b: Color, _ t: CGFloat) -> Color {
