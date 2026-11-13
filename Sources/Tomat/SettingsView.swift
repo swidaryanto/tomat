@@ -31,7 +31,10 @@ struct SettingsPageContent: View {
         Group {
             switch page {
             case .general:
-                SettingsForm { GeneralSection(); TimerSection() }
+                SettingsForm { GeneralSection() }
+                    .fixedSize(horizontal: false, vertical: true)
+            case .timer:
+                SettingsForm { TimerSection() }
                     .fixedSize(horizontal: false, vertical: true)
             case .sounds:
                 SettingsForm { VolumeSection(); ChimeSection() }
@@ -69,13 +72,13 @@ final class SettingsPageHost: NSHostingView<AnyView> {
     }
 }
 
-/// Three page hosts, built and measured once. Tab changes fade those hosts and the window frame together.
+/// Page hosts, built and measured once. Tab changes fade those hosts and the window frame together.
 /// The stage is not flipped. A flipped clip plus the snapshot's y-flip turned the self-test PNGs upside down.
 final class SettingsPager: NSView {
     let selection: SettingsSelection
     private let tabHost: NSHostingView<SettingsTabStrip>
     private let stage = NSView(frame: .zero)
-    /// Tall as General. Its top stays under the tabs, so page frames do not move when the window height does.
+    /// Tall as the tallest form page. Its top stays under the tabs, so page frames do not move when the window height does.
     private let shelf = NSView(frame: .zero)
     private var hosts: [SettingsView.Page: SettingsPageHost] = [:]
     private var pageHeights: [SettingsView.Page: CGFloat] = [:]
@@ -137,7 +140,7 @@ final class SettingsPager: NSView {
         let stageHeight = max(0, tabY - 8)
         stage.frame = NSRect(x: 0, y: 0, width: width, height: stageHeight)
         contentTop = bounds.height - stage.frame.maxY
-        let shelfHeight = max(pageHeights[.general] ?? 320, 1)
+        let shelfHeight = max(self.shelfHeight, 1)
         // Negative y when the window is the shorter Sounds page. The stage clips it. Hosts stay put.
         shelf.frame = NSRect(x: 0, y: stageHeight - shelfHeight, width: width, height: shelfHeight)
     }
@@ -188,7 +191,7 @@ final class SettingsPager: NSView {
     }
 
     /// Full window height for a page, from the heights measured when the window was created.
-    /// Themes keeps General's height and scrolls.
+    /// Themes is never taller than the tallest form page; past that it scrolls.
     func windowHeight(for target: SettingsView.Page) -> CGFloat {
         let body = target == .themes ? themesViewport : (pageHeights[target] ?? 0)
         let raw = topInset + 6 + tabHeight + 8 + body
@@ -315,16 +318,21 @@ final class SettingsPager: NSView {
     /// Themes is only as tall as its grid, never taller than General (then it scrolls),
     /// so no empty space sits under the last row.
     private var themesViewport: CGFloat {
-        min(pageHeights[.general] ?? 320, ThemeSettings.contentHeight)
+        min(shelfHeight, ThemeSettings.contentHeight)
+    }
+
+    /// The tallest form page. Every page hangs from the top of a shelf this tall.
+    private var shelfHeight: CGFloat {
+        SettingsView.Page.allCases.filter { $0 != .themes }.compactMap { pageHeights[$0] }.max() ?? 320
     }
 
     /// Pages sit at the top of the shelf (higher y).
     private func applyPageFrames(width: CGFloat) {
-        let general = pageHeights[.general] ?? 320
+        let top = shelfHeight
         for candidate in SettingsView.Page.allCases {
             guard let host = hosts[candidate] else { continue }
-            let viewport = candidate == .themes ? themesViewport : (pageHeights[candidate] ?? general)
-            let y = max(0, general - viewport)
+            let viewport = candidate == .themes ? themesViewport : (pageHeights[candidate] ?? top)
+            let y = max(0, top - viewport)
             host.frame = NSRect(x: host.frame.origin.x, y: y, width: width, height: viewport)
         }
     }
@@ -365,13 +373,14 @@ final class SettingsPager: NSView {
 /// Static page used by the off-screen snapshot tool. The live window uses `SettingsPager`.
 struct SettingsView: View {
     enum Page: String, CaseIterable, Identifiable {
-        case general = "General", sounds = "Sounds", themes = "Themes"
+        case general = "General", timer = "Timer", sounds = "Sounds", themes = "Themes"
         var id: String { rawValue }
         var index: Int {
             switch self {
             case .general: return 0
-            case .sounds: return 1
-            case .themes: return 2
+            case .timer: return 1
+            case .sounds: return 2
+            case .themes: return 3
             }
         }
     }
@@ -497,6 +506,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.focusTrack) private var focusTrack = FocusMusic.tracks[0].id
     @AppStorage(Pref.pulseStyle) private var pulseStyle = PulseStyle.bars.rawValue
     @AppStorage(Pref.notchBeam) private var notchBeam = true
+    @AppStorage(Pref.addButtonStyle) private var addButtonStyle = AddButtonStyle.classic.rawValue
     /// Bumped after a register/unregister so the toggle re-reads SMAppService.
     @State private var launchAtLoginRevision = 0
     @State private var launchAtLoginError: String?
@@ -542,6 +552,12 @@ private struct GeneralSection: View {
             } label: {
                 Label("Mini strip", systemImage: "rectangle.compress.vertical")
                 Text("Minimal shows only the screen; Side tab tucks the timer on the screen edge.")
+            }
+            Picker(selection: $addButtonStyle) {
+                ForEach(AddButtonStyle.allCases) { Text($0.title).tag($0.rawValue) }
+            } label: {
+                Label("Button style", systemImage: "plus.circle")
+                Text("The look of the round add button.")
             }
             Picker(selection: $pulseStyle) {
                 ForEach(PulseStyle.allCases, id: \.rawValue) { style in
@@ -639,7 +655,7 @@ private struct TimerSection: View {
     @AppStorage(Pref.overtime) private var overtime = true
 
     var body: some View {
-        Section("Timer") {
+        Section {
             minutesStepper("Focus", systemImage: "timer", value: $focus, range: DurationLimit.minimumMinutes...120, step: 5)
             minutesStepper("Short break", systemImage: "cup.and.saucer", value: $short, range: 1...30, step: 1)
             minutesStepper("Long break", systemImage: "bed.double", value: $long, range: DurationLimit.minimumMinutes...60, step: 5)

@@ -43,6 +43,37 @@ enum Snapshot {
         exit(0)
     }
 
+    /// `--button-clip <dir>`: the add button in every Button style (round and docked pill) on each theme's
+    /// panel, 30 fps for 5s, one folder per theme, then quits.
+    private static func renderButtonClips(to path: String) {
+        for theme in Theme.all {
+            let dir = URL(fileURLWithPath: path).appendingPathComponent(theme.id)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            MetalButtonFace.resetStills()
+            // Half a second of pre-roll so the halo has faded in by the first saved frame.
+            for i in -15..<150 {
+                let t = 4 + Double(i) / 30
+                let v = HStack(spacing: 30) {
+                    ForEach(AddButtonStyle.allCases) { style in
+                        VStack(spacing: 18) {
+                            AddTaskButtonLabel(style: style, theme: theme, pill: false, snapshotTime: t)
+                            AddTaskButtonLabel(style: style, theme: theme, pill: true, snapshotTime: t)
+                        }
+                    }
+                }
+                .padding(.horizontal, 26).padding(.vertical, 22)
+                .background(theme.panel)
+                let r = ImageRenderer(content: v); r.scale = 4
+                guard let img = r.nsImage, i >= 0 else { continue }
+                if let tiff = img.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: dir.appendingPathComponent(String(format: "f%03d.png", i)))
+                }
+            }
+        }
+        exit(0)
+    }
+
     /// `--orb-clip <dir>`: frame sequences of Orb and Dots on Graphite with a synthetic song,
     /// at real speed and at 0.25x (30 fps, 3s each), then quits. Used to make preview clips.
     private static func renderOrbClips(to path: String) {
@@ -135,6 +166,7 @@ enum Snapshot {
         if let i = args.firstIndex(of: "--notch-snapshot"), i + 1 < args.count { renderNotchPulses(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--orb-clip"), i + 1 < args.count { renderOrbClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--beam-clip"), i + 1 < args.count { renderBeamClips(to: args[i + 1]) }
+        if let i = args.firstIndex(of: "--button-clip"), i + 1 < args.count { renderButtonClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count { renderSettingsPages(to: args[i + 1]) }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let dir = URL(fileURLWithPath: args[i + 1])
