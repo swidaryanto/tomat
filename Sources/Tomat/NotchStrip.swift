@@ -351,7 +351,7 @@ enum OrbRenderPick {
 
 /// The notch pulse look, picked in Settings › General.
 enum PulseStyle: String, CaseIterable {
-    case bars, orb, dots
+    case bars, orb, dots, wave, glow, liquid
     /// Which thought-orb each orb style draws.
     var orbState: OrbState {
         switch self {
@@ -364,6 +364,9 @@ enum PulseStyle: String, CaseIterable {
         case .bars: "Bars"
         case .orb: "Orb"
         case .dots: "Dots"
+        case .wave: "Wave"
+        case .glow: "Glow"
+        case .liquid: "Liquid"
         }
     }
 }
@@ -385,6 +388,9 @@ struct NotchPulseBars: View {
         case .orb, .dots:
             NotchThinkingOrb(state: PulseStyle(rawValue: style)?.orbState ?? .listening, isRunning: isRunning,
                              reduceMotion: reduceMotion, color: color, idle: idle, levels: levels)
+        case .wave, .glow, .liquid:
+            NotchPulseArt(style: PulseStyle(rawValue: style) ?? .wave, isRunning: isRunning,
+                          reduceMotion: reduceMotion, color: color, idle: idle, levels: levels)
         }
     }
 
