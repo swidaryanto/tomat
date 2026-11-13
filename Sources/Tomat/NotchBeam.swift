@@ -26,8 +26,8 @@ private enum BeamSpecMD {
     // (stroke, inner, bloom, inset shadow alpha, saturation). Opacities are raised from the web md values
     // (dark 0.26/0.42/0.24, light 0.12/0.26/0.34) because the notch is ~6x smaller than the demo card and
     // the bloom can only spill inward; the stroke band is 1.5pt instead of 1pt for the same reason.
-    static let dark = (0.35, 0.9, 0.8, 0.27, 1.2)
-    static let light = (0.3, 0.65, 0.5, 0.14, 1.5)
+    static let dark = (0.35, 0.6, 0.6, 0.27, 1.2)
+    static let light = (0.3, 0.45, 0.4, 0.14, 1.5)
     static let turn = 1.96, hueRange = 30.0, huePeriod = 12.0, brightness = 1.3
     static let innerEdge = 28.0, innerShadowBlur = 9.0, bloomBlur = 8.0
 }
