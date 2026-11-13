@@ -4,7 +4,7 @@ import SwiftUI
 // ThirdPartyLicenses-thinking-orbs.txt). Ported from BorderBeamKit's beamRotateLayer Metal shader to a
 // SwiftUI Canvas with the same spec values: nine fixed color blobs around the border revealed by a
 // window that travels along the border at constant speed (arc length, tuned with Motion for the 6.6:1 strip), a white conic highlight, an edge-faded inner glow with an inset shadow, and a
-// blurred bloom ring. One turn every 1.96s, hue drifting ±30° over 12s. On only while focus runs.
+// blurred bloom ring. A slow 3s drift then a medium-speed lap (9s cycle), hue drifting ±30° over 12s. Always on.
 
 private enum BeamSpecMD {
     typealias B = (rx: Double, ry: Double, x: Double, y: Double, r: Double, g: Double, b: Double)
@@ -26,8 +26,8 @@ private enum BeamSpecMD {
     // (stroke, inner, bloom, inset shadow alpha, saturation). Opacities are raised from the web md values
     // (dark 0.26/0.42/0.24, light 0.12/0.26/0.34) because the notch is ~6x smaller than the demo card and
     // the bloom can only spill inward; the stroke band is 1.5pt instead of 1pt for the same reason.
-    static let dark = (0.8, 0.7, 0.75, 0.27, 1.2)
-    static let light = (0.7, 0.45, 0.5, 0.14, 1.5)
+    static let dark = (0.35, 0.9, 0.8, 0.27, 1.2)
+    static let light = (0.3, 0.65, 0.5, 0.14, 1.5)
     static let turn = 1.96, hueRange = 30.0, huePeriod = 12.0, brightness = 1.3
     static let innerEdge = 28.0, innerShadowBlur = 9.0, bloomBlur = 8.0
 }
@@ -82,10 +82,10 @@ struct NotchBeam: View {
         return stops[stops.count - 1].1
     }
 
-    /// Lap fraction of the head at time t. Each 5s cycle cruises slowly for 3s (a quarter lap), then a
-    /// raised-cosine speed bump adds one full lap over 2s, so speed rises and falls with no jerk.
+    /// Lap fraction of the head at time t. Each 9s cycle cruises slowly for 3s (a quarter lap), then a
+    /// raised-cosine speed bump adds one full lap over 6s (medium, peak ~0.4 laps/s), so speed rises and falls with no jerk.
     static func headPosition(_ t: Double) -> Double {
-        let P = 5.0, D = 2.0, a = P - D, slow = 0.25 / a
+        let P = 9.0, D = 6.0, a = P - D, slow = 0.25 / a
         let cycle = floor(t / P), u = t - cycle * P
         var pos = cycle * (slow * P + 1) + slow * u
         if u > a { let x = u - a; pos += (2 / D) * (x / 2 - D / (4 * .pi) * sin(2 * .pi * x / D)) }
@@ -95,7 +95,7 @@ struct NotchBeam: View {
     static func draw(_ context: inout GraphicsContext, size: CGSize, t: Double, dark: Bool) {
         let W = size.width, H = size.height
         let rect = CGRect(origin: .zero, size: size)
-        // Head position along the perimeter: a slow cruise, then a fast lap every 5s (see headPosition).
+        // Head position along the perimeter: a slow cruise, then a medium-speed lap, every 9s (see headPosition).
         let head = headPosition(t)
         // Hue ping-pong ±30° over 12s, eased (sine) at the turnarounds.
         let phase = (t / BeamSpecMD.huePeriod).truncatingRemainder(dividingBy: 2)
@@ -122,15 +122,16 @@ struct NotchBeam: View {
             c.addFilter(.colorMatrix(matrix))
             c.addFilter(.saturation(op.4))
         }
-        // Inner edge fade ~0.45 × height so the glow spreads in from the border like the reference md beam.
-        let fade = max(6, H * 0.45)
+        // Inner glow reaches ~0.9 × height so the light spreads into the strip as a soft glow, not an edge line;
+        // the crisp stroke is kept faint (user preference).
+        let fade = max(10, H * 0.9)
 
         // Inner glow: blobs at 0.9 size / 0.45 alpha plus inset shadow, kept to a feathered band along the
         // border under the same arc-length window.
         context.drawLayer { c in
             c.opacity = op.1
             filters(&c)
-            blobs(&c, scale: 0.9, alpha: 0.45)
+            blobs(&c, scale: 0.9, alpha: 0.7)
             var s = c
             s.addFilter(.blur(radius: BeamSpecMD.innerShadowBlur / 3))
             s.stroke(shape, with: .color(ink.opacity(op.3)), lineWidth: 2)
@@ -158,7 +159,7 @@ struct NotchBeam: View {
             c.opacity = op.2
             c.addFilter(.blur(radius: BeamSpecMD.bloomBlur))
             c.addFilter(.colorMatrix(matrix))
-            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.bloom[dark]!, color: ink, width: 10)
+            strokeWindow(&c, path: shape, head: head, stops: BeamSpecMD.bloom[dark]!, color: ink, width: 16)
         }
     }
 }

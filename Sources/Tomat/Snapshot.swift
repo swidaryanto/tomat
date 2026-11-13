@@ -22,12 +22,12 @@ enum Snapshot {
     /// `--beam-clip <dir>`: the running notch with the border beam on Graphite and Graphite Light,
     /// 30 fps for 6.2s (two sweeps), then quits.
     private static func renderBeamClips(to path: String) {
-        for id in ["console", "consoleLight"] {
+        for id in Theme.all.map(\.id) {
             let theme = Theme.named(id)
             let pal = NotchPalette.for(theme)
             let dir = URL(fileURLWithPath: path).appendingPathComponent(id)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            for i in 0..<300 {
+            for i in 0..<270 {
                 let t = Double(i) / 30
                 let v = NotchStripFace(title: "Task", time: "24:12", isDefaultTitle: true, isRunning: true,
                                        fill: pal.fill, ink: pal.ink, accent: pal.accent,
