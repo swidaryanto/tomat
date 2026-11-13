@@ -1371,7 +1371,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // Keep the task list mounted so focus mode cannot install the mini-strip frame.
             let tasks: WindowLayout? = .tasks
             if WindowLayout.forced != tasks { WindowLayout.forced = .tasks }
-        } else if presentingExpandedList && !tabVisible {
+        } else if presentingExpandedList && !tabVisible
+                    && !Pref.MiniStyle.showsNotch(UserDefaults.standard.string(forKey: Pref.miniStyle) ?? "") {
+            // Notch mode has no side tab, so a list opened from the notch stays open.
             releaseExpandedList()
         } else if SideTabChrome.keepsExpandedList(presentingExpandedList: presentingExpandedList) {
             let tasks: WindowLayout? = .tasks
