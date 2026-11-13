@@ -190,8 +190,7 @@ final class SettingsPager: NSView {
     /// Full window height for a page, from the heights measured when the window was created.
     /// Themes keeps General's height and scrolls.
     func windowHeight(for target: SettingsView.Page) -> CGFloat {
-        let bodyPage: SettingsView.Page = target == .themes ? .general : target
-        let body = pageHeights[bodyPage] ?? 0
+        let body = target == .themes ? themesViewport : (pageHeights[target] ?? 0)
         let raw = topInset + 6 + tabHeight + 8 + body
         let height = raw.isFinite && raw > 1 ? raw : 480
         return min(max(ceil(height), 200), 4000)
@@ -313,12 +312,18 @@ final class SettingsPager: NSView {
         return fitted.isFinite && fitted > 1 ? ceil(fitted) : 320
     }
 
-    /// Themes shows inside General's height and scrolls. Pages sit at the top of the shelf (higher y).
+    /// Themes is only as tall as its grid, never taller than General (then it scrolls),
+    /// so no empty space sits under the last row.
+    private var themesViewport: CGFloat {
+        min(pageHeights[.general] ?? 320, ThemeSettings.contentHeight)
+    }
+
+    /// Pages sit at the top of the shelf (higher y).
     private func applyPageFrames(width: CGFloat) {
         let general = pageHeights[.general] ?? 320
         for candidate in SettingsView.Page.allCases {
             guard let host = hosts[candidate] else { continue }
-            let viewport = candidate == .themes ? general : (pageHeights[candidate] ?? general)
+            let viewport = candidate == .themes ? themesViewport : (pageHeights[candidate] ?? general)
             let y = max(0, general - viewport)
             host.frame = NSRect(x: host.frame.origin.x, y: y, width: width, height: viewport)
         }
@@ -754,6 +759,12 @@ private struct ThemeSettings: View {
 
     private let scale: CGFloat = 0.6
     private let previewSize = CGSize(width: 320, height: 250)
+
+    /// Full grid height: rows of preview (150 + 10 padding) + 8 + label (~18), 18 between rows, 20 top and bottom.
+    static var contentHeight: CGFloat {
+        let rows = CGFloat((Theme.all.count + 1) / 2)
+        return rows * (250 * 0.6 + 10 + 8 + 18) + (rows - 1) * 18 + 40
+    }
 
     var body: some View {
         let themes = Theme.all
