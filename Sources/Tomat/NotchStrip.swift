@@ -145,6 +145,11 @@ struct NotchStripFace: View {
     var fill: Color = .black
     var ink: Color = .white
     var accent: Color = Color(red: 1.0, green: 0.45, blue: 0.36)
+    /// Border beam along the bottom edge (focus running, Settings on, no reduced motion).
+    var beamActive = false
+    var beamDark = true
+    /// Frozen beam time, for snapshots.
+    var beamAt: Double? = nil
     @State private var hovering = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -183,6 +188,7 @@ struct NotchStripFace: View {
     var body: some View {
         ZStack {
             NotchStripShape().fill(fill)
+            NotchBeam(active: beamActive && !reduceMotion, dark: beamDark, at: beamAt)
             Group {
                 if title.isEmpty {
                     clock
@@ -225,6 +231,7 @@ struct NotchStripView: View {
     @AppStorage(Pref.theme) private var themeID = "midnight"
     @AppStorage(Pref.floatOpacity) private var floatOpacity = 0.6
     @AppStorage(Pref.focusMusic) private var focusMusic = false
+    @AppStorage(Pref.notchBeam) private var notchBeam = true
 
     private func syncMusic() {
         if focusMusic && timer.isRunning { FocusMusic.shared.play() } else { FocusMusic.shared.pause() }
@@ -248,7 +255,10 @@ struct NotchStripView: View {
             musicPlaying: FocusMusic.shared.isPlaying,
             fill: palette.fill,
             ink: palette.ink,
-            accent: palette.accent
+            accent: palette.accent,
+            beamActive: notchBeam
+                && !ProcessInfo.processInfo.isLowPowerModeEnabled,
+            beamDark: Theme.named(themeID).isDark
         )
         // The song follows the timer: running plays it, paused or stopped pauses it.
         .onAppear { syncMusic() }
@@ -333,7 +343,33 @@ final class NotchStripController {
 }
 
 
-/// Nine short bars that pulse in a wave while the timer runs.
+/// The thought-orb states the Orb and Dots styles use.
+enum OrbRenderPick {
+    nonisolated(unsafe) static var orb: OrbState = .listening
+    nonisolated(unsafe) static var dots: OrbState = .breathing
+}
+
+/// The notch pulse look, picked in Settings › General.
+enum PulseStyle: String, CaseIterable {
+    case bars, orb, dots
+    /// Which thought-orb each orb style draws.
+    var orbState: OrbState {
+        switch self {
+        case .dots: OrbRenderPick.dots
+        default: OrbRenderPick.orb
+        }
+    }
+    var name: String {
+        switch self {
+        case .bars: "Bars"
+        case .orb: "Orb"
+        case .dots: "Dots"
+        }
+    }
+}
+
+/// The notch pulse in the chosen style. Bars, Orb and Dots all follow the same nine
+/// bass-to-treble levels while music plays, and a gentle timer wave otherwise.
 struct NotchPulseBars: View {
     let isRunning: Bool
     let reduceMotion: Bool
@@ -341,8 +377,18 @@ struct NotchPulseBars: View {
     var idle: Color = Color.white.opacity(0.5)
     /// Live band levels (0…1, bass to treble) while focus music plays. Nil: the timer wave.
     var levels: [Double]? = nil
+    @AppStorage(Pref.pulseStyle) private var style = PulseStyle.bars.rawValue
 
     var body: some View {
+        switch PulseStyle(rawValue: style) ?? .bars {
+        case .bars: bars
+        case .orb, .dots:
+            NotchThinkingOrb(state: PulseStyle(rawValue: style)?.orbState ?? .listening, isRunning: isRunning,
+                             reduceMotion: reduceMotion, color: color, idle: idle, levels: levels)
+        }
+    }
+
+    @ViewBuilder private var bars: some View {
         if let levels, levels.count >= 9 {
             HStack(spacing: 1.5) {
                 ForEach(0..<9, id: \.self) { i in
@@ -379,6 +425,127 @@ struct NotchPulseBars: View {
     }
 }
 
+
+/// Music energy in three bands (bass, mid, treble), 0…1, from the nine levels.
+/// Without music: a soft breathing wave while the timer runs, still at rest.
+private func pulseBands(_ levels: [Double]?, t: Double, running: Bool, still: Bool) -> (bass: Double, mid: Double, treble: Double) {
+    if let levels, levels.count >= 9 {
+        func avg(_ r: Range<Int>) -> Double { min(1, pow(r.map { levels[$0] }.reduce(0, +) / Double(r.count), 0.8) * 1.35) }
+        return (avg(0..<3), avg(3..<6), avg(6..<9))
+    }
+    guard running, !still else { return (0.35, 0.35, 0.35) }
+    func w(_ phase: Double) -> Double { (sin(t * 3.4 - phase) + 1) / 2 }
+    return (w(0), w(1.1), w(2.2))
+}
+
+/// A dotted thought-orb (Thinking Orbs by Jakub Antalik, MIT, vendored in ThinkingOrbs/),
+/// drawn in the theme's accent. Orb is the "listening" sphere, Dots the "breathing" ring.
+/// Music drives at most two things per style through smoothed envelopes, so nothing ever jumps,
+/// and going idle eases to a still frame instead of snapping.
+struct NotchThinkingOrb: View {
+    let state: OrbState
+    let isRunning: Bool
+    let reduceMotion: Bool
+    let color: Color
+    let idle: Color
+    let levels: [Double]?
+    @State private var clock = OrbClock()
+    @State private var settled = false
+
+    static let side: CGFloat = 18
+
+    var body: some View {
+        let live = levels != nil || isRunning
+        let preset = resolvePreset(state, .px20)
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !live && settled)) { ctx in
+            let look = clock.step(now: ctx.date.timeIntervalSinceReferenceDate, live: live,
+                                  bands: levels.map { _ in pulseBands(levels, t: 0, running: true, still: false) },
+                                  reduceMotion: reduceMotion, ring: state == .breathing)
+            Canvas(rendersAsynchronously: false) { context, _ in
+                Self.draw(&context, state: state, preset: preset, look: look, tint: live ? color : idle)
+            }
+        }
+        .frame(width: 26, height: Self.side)
+        .onAppear { settled = !live }
+        .onChange(of: live) { _, now in
+            settled = false
+            if !now {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !(levels != nil || isRunning) { settled = true } }
+            }
+        }
+    }
+
+    /// One frame of the orb, shared by the notch and the snapshot renders.
+    static func draw(_ context: inout GraphicsContext, state: OrbState, preset: ResolvedPreset, look: OrbLook, tint: Color) {
+        let base = OrbSize.px20.value
+        let zoom = Self.side / base * look.scale
+        context.translateBy(x: 13 - base * zoom / 2, y: Self.side / 2 - base * zoom / 2)
+        context.scaleBy(x: zoom, y: zoom)
+        let minR = 0.75 / zoom   // never under 1.5pt across
+        let frame = orbFrame(preset, size: base, t: look.phase * preset.speed)
+        let ring = state == .breathing
+        let width = 3 * (2 * Double.pi / 16)
+        for d in frame.dots {
+            let depth = max(0, min(1, 1 - d.white))
+            var alpha: Double
+            if ring {
+                let ang = atan2(d.y - base / 2, d.x - base / 2)
+                let diff = abs(angleDelta(ang, look.highlight))
+                let f = diff < width ? 0.5 + 0.5 * cos(Double.pi * diff / width) : 0
+                alpha = (0.5 + 0.5 * depth) * (0.6 + 0.4 * f * look.glow) * look.bright
+            } else {
+                alpha = 0.35 + (look.bright - 0.35) * depth
+            }
+            alpha *= max(0.35, min(1, d.a))
+            let r = max(d.r, minR)
+            context.fill(Path(ellipseIn: CGRect(x: d.x - r, y: d.y - r, width: r * 2, height: r * 2)),
+                         with: .color(tint.opacity(min(1, alpha))))
+        }
+    }
+}
+
+/// What the orb draws this frame.
+struct OrbLook {
+    var phase: Double = OrbSpec.reducedMotionT
+    var scale: Double = 1
+    var bright: Double = 0.7
+    var highlight: Double = -Double.pi / 2
+    var glow: Double = 0
+}
+
+/// The orb's state between frames: smoothed band envelopes (50ms attack, 250ms release),
+/// an activity level that eases in over ~200ms and out over ~400ms, and phases that only
+/// ever advance, so a speed change never jumps. A class so stepping it doesn't re-render.
+final class OrbClock {
+    private var last: Double?
+    private var bass = 0.0, mid = 0.0, treble = 0.0
+    private var activity = 0.0
+    private var look = OrbLook()
+
+    func step(now: Double, live: Bool, bands: (bass: Double, mid: Double, treble: Double)?,
+              reduceMotion: Bool, ring: Bool) -> OrbLook {
+        let dt = last.map { min(0.1, max(0, now - $0)) } ?? 0
+        last = now
+        func env(_ v: inout Double, _ target: Double) {
+            let tau = target > v ? 0.05 : (reduceMotion ? 0.2 : 0.25)
+            v += (target - v) * (1 - exp(-dt / tau))
+        }
+        env(&bass, live ? bands?.bass ?? 0 : 0)
+        env(&mid, live ? bands?.mid ?? 0 : 0)
+        env(&treble, live ? bands?.treble ?? 0 : 0)
+        let want = live && !reduceMotion ? 1.0 : 0.0
+        activity += (want - activity) * (1 - exp(-dt / (want > activity ? 0.07 : 0.13)))
+        let music = bands != nil
+        let energy = bass * 0.5 + mid * 0.3 + treble * 0.2
+        look.phase += dt * (music ? 0.55 + 1.1 * energy : 1) * activity
+        look.scale = 1 + (ring ? 0.06 : 0.08) * bass * activity
+        let liveBright = music ? 0.75 + 0.25 * mid : 0.9
+        look.bright = reduceMotion ? (music ? 0.75 + 0.25 * mid : 0.85) : 0.7 + (liveBright - 0.7) * activity
+        look.highlight += dt * 2 * Double.pi * (0.25 + 0.75 * treble) * activity
+        look.glow = activity
+        return look
+    }
+}
 
 /// The notch in each theme's colors: its body, its text, and the accent the bars pulse in.
 struct NotchPalette {
