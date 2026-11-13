@@ -1,0 +1,18 @@
+Sources/Tomat/NotchBeam.swift
+  h_ff5c9f230e2674 6,30,57-82,88-90,92,110-111,115-116,118-119,122,125,130-131,134,137,139,142-144,146,151
+Sources/Tomat/NotchStrip.swift
+  h_ff5c9f230e2674 259
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 556
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7ebeceefcacab7b6d0a486eb9db0a1c2046c5683",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
