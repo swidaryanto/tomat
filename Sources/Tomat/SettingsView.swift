@@ -468,11 +468,15 @@ private struct PageTabs: View {
 
 /// Grouped form on the window background, shared by every page.
 private struct SettingsForm<Content: View>: View {
+    static var formTopInset: CGFloat { 20 }
     @ViewBuilder let content: Content
     var body: some View {
         Form { content }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
+            // The pager already leaves 8pt under the tabs. The grouped form adds its own fixed
+            // 20pt top inset; pull it up so tabs-to-first-card is 8pt however many rows a page has.
+            .padding(.top, -Self.formTopInset)
     }
 }
 
