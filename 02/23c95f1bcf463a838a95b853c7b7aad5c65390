@@ -1,0 +1,20 @@
+Sources/Tomat/NotchStrip.swift
+  h_ff5c9f230e2674 354,367-369,391-393
+Sources/Tomat/Prefs.swift
+  h_ff5c9f230e2674 58
+Sources/Tomat/PulseStyles.swift
+  h_ff5c9f230e2674 1-198
+Sources/Tomat/Snapshot.swift
+  h_ff5c9f230e2674 146-200,260
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0223c95f1bcf463a838a95b853c7b7aad5c65390",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
