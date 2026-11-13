@@ -1,0 +1,16 @@
+Sources/Tomat/AppDelegate.swift
+  h_ff5c9f230e2674 1366
+Sources/Tomat/FocusMusic.swift
+  h_ff5c9f230e2674 69-76,203-204,241
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "692fb895657cf06a00d05994f20b37fafbfd381b",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
