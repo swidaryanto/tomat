@@ -1,0 +1,16 @@
+Sources/Tomat/PulseStyles.swift
+  h_ff5c9f230e2674 3-12,14-28,31,35-36,41-86,88-100,102,108-110,112-115,118-120,128-143,145,147-150,153,159-208,213-226,228-243,245-262,266-267,275,282-284,287,291,301
+Sources/Tomat/Snapshot.swift
+  h_ff5c9f230e2674 77-153,187,268
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "adf31a45b29e77c1088b8762c97503dcdb45c02f",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
