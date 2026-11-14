@@ -1,20 +1,24 @@
 import SwiftUI
+import AppKit
 
 // Three more notch pulse looks, drawn with Canvas. Wave and Glow at up to 30 fps;
-// Liquid at up to 60 fps, to Motion's smoothness spec (Nov 14 2026):
+// Liquid follows the display refresh (up to 120 Hz on ProMotion), Motion v3 + research notes.
 //   Wave:   three Siri-style sine lines, tapered (1−u²)², one per band, over a faint centre line.
 //   Glow:   a 30×10pt capsule ring with a bright and a dim arc travelling round it by arc length.
-//   Liquid: one liquid blob on a fixed centre whose outline flows with four slow harmonics.
+//   Liquid: a nearly-still outline; life comes from colour drifting inside (WhatsApp Live tempo).
 // Rules: audio never sets an angle or phase. Every phase is integrated (phase += speed·dt); audio only
-// changes speeds and amplitudes, so nothing hops or teleports. Stopping ramps the speeds to 0 over 400ms
-// (ease-out cubic) where they are, never tweening a phase.
+// changes speeds and amplitudes, so nothing hops or teleports. Wave/Glow stopping ramps speeds to 0
+// over 400ms (ease-out cubic) where they are, never tweening a phase. Liquid speeds decay exponentially
+// with τ=300ms and freeze in place.
 
 /// Everything one frame needs: band envelopes, how alive it is, and the integrated phases.
 struct PulseLook {
     var bass = 0.0, mid = 0.0, treble = 0.0, energy = 0.0
-    /// Liquid-only one-pole stage, after the shared 50/250ms envelopes.
-    var liqBass = 0.0, liqMid = 0.0, liqTreble = 0.0, liqEnergy = 0.0
-    /// 0 stopped … 1 moving. Ease-out cubic over 400ms on every change.
+    /// Liquid-only: energy (mesh speed, 600ms), treble (highlight, 200ms), mid lagged ~100ms behind scale.
+    var liqEnergy = 0.0, liqTreble = 0.0, shapeLagMid = 0.0
+    /// Liquid speed gate: exponential, τ=300ms. Wave/Glow still use `level`.
+    var liqGate = 0.0
+    /// 0 stopped … 1 moving. Ease-out cubic over 400ms on every change (Wave / Glow).
     var level = 0.0
     /// 0 timer wave … 1 music, eased so switching never jumps.
     var musicMix = 0.0
@@ -23,9 +27,13 @@ struct PulseLook {
     var wave: [Double] = [0, 0.9, 2.1]          // radians
     var waveBreath = 0.0, glowBreath = 0.0, liquidBreath = 0.0
     var glowHead = 0.0                          // fraction of the perimeter, 0…1
-    var liquid: [Double] = [0, 1.3, 2.9, 4.4]   // p2…p5, radians
-    var shine = -Double.pi * 0.75               // liquid highlight angle
-    var radius = 0.92, radiusV = 0.0            // liquid size (×R) on a spring
+    var liquid: [Double] = [0, 1.3, 2.9]        // p2…p4, radians (periods 7, 11, 17s)
+    var mesh: [Double] = [0, 1.1, 2.2, 3.4, 4.6, 0.7]  // Ax,Ay,Bx,By,Cx,Cy
+    var shapeRot = 0.0                          // whole-outline rotation, 24s
+    var shine = -Double.pi * 0.75               // liquid highlight angle, 14s
+    var radius = 0.9, radiusV = 0.0             // liquid size (×R) on a spring
+    var amp: [Double] = [0, 0, 0]               // a2, a3, a4, sprung
+    var ampV: [Double] = [0, 0, 0]
 }
 
 /// Band envelopes (50ms attack, 250ms release), the settle ramp, and the phase integrators.
@@ -48,25 +56,23 @@ final class PulseClock {
         look.musicMix += ((music != nil ? 1.0 : 0.0) - look.musicMix) * (1 - exp(-dt / 0.2))
         look.reduced = still
 
-        // Settle / start: ease-out cubic over 400ms from wherever it is.
+        // Wave / Glow settle: ease-out cubic over 400ms from wherever it is.
         let want = live ? 1.0 : 0.0
         if want != levelTarget { levelTarget = want; levelFrom = look.level; levelStart = now }
         let p = min(1, max(0, (now - levelStart) / 0.4))
         look.level = levelFrom + (levelTarget - levelFrom) * (1 - pow(1 - p, 3))
 
-        // Liquid-only smoother, after the shared envelopes. Targets ease to 0 with the 400ms settle.
-        func liqSmooth(_ current: Double, _ raw: Double, rise: Double, fall: Double) -> Double {
-            let goal = raw * look.level
-            let tau = goal > current ? rise : fall
-            return current + (goal - current) * (1 - exp(-dt / max(tau, 1e-4)))
-        }
-        look.liqBass = liqSmooth(look.liqBass, look.bass, rise: 0.180, fall: 0.350)
-        look.liqMid = liqSmooth(look.liqMid, look.mid, rise: 0.250, fall: 0.400)
-        look.liqTreble = liqSmooth(look.liqTreble, look.treble, rise: 0.400, fall: 0.400)
-        look.liqEnergy = liqSmooth(look.liqEnergy, look.energy, rise: 0.400, fall: 0.400)
+        // Liquid speed gate: exponential decay τ=300ms. Still frame under Reduce Motion / Low Power.
+        let gateTarget = (still || !live) ? 0.0 : 1.0
+        look.liqGate += (gateTarget - look.liqGate) * (1 - exp(-dt / 0.3))
+        // Mesh energy, 600ms one-pole. Treble (highlight only), 200ms.
+        look.liqEnergy += (look.energy - look.liqEnergy) * (1 - exp(-dt / 0.6))
+        look.liqTreble += (look.treble - look.liqTreble) * (1 - exp(-dt / 0.2))
+        // Shape follows the bass scale by ~100ms (follow-through). Centre stays fixed.
+        look.shapeLagMid += (look.mid - look.shapeLagMid) * (1 - exp(-dt / 0.10))
 
-        let k = still ? 0 : look.level          // speed scale: still frame under Reduce Motion
-        let mix = look.musicMix, e = look.liqEnergy
+        let k = still ? 0 : look.level          // Wave / Glow speed scale
+        let mix = look.musicMix
         func lerp(_ a: Double, _ b: Double) -> Double { a + (b - a) * mix }
         let tau = 2 * Double.pi
 
@@ -78,28 +84,52 @@ final class PulseClock {
         // Glow: (0.35 + 0.9·treble) rev/s, max 1.25; timer wave 0.2 rev/s.
         look.glowHead = (look.glowHead + lerp(0.2, min(1.25, 0.35 + 0.9 * look.treble)) * k * dt).truncatingRemainder(dividingBy: 1)
         look.glowBreath += tau / 3 * k * dt
-        // Liquid: p2…p5 at .31 .47 .73 .97 cycles/s × min(1.4, 1 + 0.6·energy); timer wave ×0.4.
-        // Treble only speeds p4 and p5, × (1 + 0.5·smoothed treble).
-        for (i, base) in [0.31, 0.47, 0.73, 0.97].enumerated() {
-            var spd = base * lerp(0.4, min(1.4, 1 + 0.6 * e))
-            if i >= 2 { spd *= 1 + 0.5 * look.liqTreble * mix }
-            look.liquid[i] += tau * spd * k * dt
+
+        // Liquid. Outline phase speeds are fixed (periods 7, 11, 17s); audio never changes them.
+        let kLiq = still ? 0.0 : look.liqGate
+        for (i, period) in [7.0, 11.0, 17.0].enumerated() {
+            look.liquid[i] += tau / period * kLiq * dt
         }
-        look.liquidBreath += tau / 3.5 * k * dt
-        look.shine += tau / 8 * k * dt
-        // Liquid size: R × (1 + 0.10·smoothed bass) through a critically damped spring
-        // (stiffness 170, damping 26). Idle / silent: ±2% breath on a 3.5s sine. Settles to 0.92.
+        look.shapeRot += tau / 24 * kLiq * dt
+        look.shine += tau / 14 * kLiq * dt
+        look.liquidBreath += tau / 4.5 * kLiq * dt
+        // Inner mesh speed only: ×(1 + 0.9·smoothed energy); idle / timer wave 0.5×.
+        let meshSpd = lerp(0.5, 1 + 0.9 * look.liqEnergy) * kLiq
+        for (i, period) in [5.3, 7.1, 6.7, 9.4, 8.9, 11.3].enumerated() {
+            look.mesh[i] += tau / period * meshSpd * dt
+        }
+
+        // Scale leads on bass: R × (1 + 0.06·bass), no-bounce spring (195, 28).
+        // Idle / timer wave: ±2% breath on a 4.5s sine. Settles to 0.9.
         let breath = 1 + 0.02 * sin(look.liquidBreath)
-        let liveR = breath * (1 + 0.10 * look.liqBass * mix)
-        let goal = still ? 1.0 : 0.92 + (liveR - 0.92) * look.level
+        let liveR = lerp(breath, 1 + 0.06 * look.bass)
+        let radGoal = still ? 1.0 : 0.9 + (liveR - 0.9) * look.liqGate
+
+        // Outline amps on a critically damped spring (170, 26), retargeted from the current value.
+        // a2 0.025…0.045 from lagged mids; a3 0.02; a4 0.012. Idle uses the minima. Soft cap 0.08.
+        let gate = look.liqGate
+        var ampGoal = [
+            (0.025 + 0.020 * look.shapeLagMid * mix) * gate,
+            0.020 * gate,
+            0.012 * gate]
+        let tot = ampGoal.reduce(0, +)
+        if tot > 0 {
+            let soft = 0.08 * tanh(tot / 0.08)
+            ampGoal = ampGoal.map { $0 * soft / tot }
+        }
+
         var left = dt
         while left > 0 {
             let h = min(left, 1.0 / 240)
-            look.radiusV += (170 * (goal - look.radius) - 26 * look.radiusV) * h
+            look.radiusV += (195 * (radGoal - look.radius) - 28 * look.radiusV) * h
             look.radius += look.radiusV * h
+            for i in 0..<3 {
+                look.ampV[i] += (170 * (ampGoal[i] - look.amp[i]) - 26 * look.ampV[i]) * h
+                look.amp[i] += look.ampV[i] * h
+            }
             left -= h
         }
-        if dt == 0 { look.radius = goal }
+        if dt == 0 { look.radius = radGoal; look.amp = ampGoal }
         return look
     }
 }
@@ -208,63 +238,114 @@ enum PulseArt {
         }
     }
 
-    // MARK: Liquid
+    // MARK: Liquid (v3)
 
-    private static func liquid(_ c: inout GraphicsContext, _ l: PulseLook, _ tint: Color, _ light: Bool, _ s: CGSize) {
-        // Slot centred on a whole point; blob points stay subpixel (no snapping).
+    /// Accent shifted in hue / lightness. Grey or white accents use a lightness-only offset.
+    private static func meshColor(_ tint: Color, hueShift: Double, light: Double, grayLight: Double) -> Color {
+        let ns = NSColor(tint).usingColorSpace(.sRGB) ?? NSColor(white: 0.5, alpha: 1)
+        var h: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
+        ns.getHue(&h, saturation: &sat, brightness: &bri, alpha: &a)
+        let grey = Double(sat) < 0.08
+        var nh = Double(h) + (grey ? 0 : hueShift / 360)
+        nh -= floor(nh)
+        let nb = min(1, max(0, Double(bri) + (grey ? grayLight : light)))
+        return Color(nsColor: NSColor(calibratedHue: CGFloat(nh), saturation: sat, brightness: CGFloat(nb), alpha: a))
+    }
+
+    private static func liquid(_ c: inout GraphicsContext, _ l: PulseLook, _ tint: Color, _ lightTheme: Bool, _ s: CGSize) {
+        // Slot centred on a whole point; the blob's centre never moves. Path points stay subpixel.
         let center = CGPoint(x: (s.width / 2).rounded(), y: (s.height / 2).rounded())
-        let k = l.reduced ? 0 : l.level
-        let mix = l.reduced ? 0 : l.musicMix
+        let gate = l.reduced ? 0.0 : l.liqGate
+        let mix = l.reduced ? 0.0 : l.musicMix
         let R = 5 * (l.reduced ? 1 : l.radius)
-        // Mids: a2, a3 0.03…0.07 (timer wave 0.035). a4, a5 locked at 0.015; treble does not change size.
-        let a23 = (0.035 + ((0.03 + 0.04 * l.liqMid) - 0.035) * mix) * k
-        let a45 = 0.015 * k
-        var a = [a23, a23, a45, a45]
+        var a = l.reduced ? [0.0, 0.0, 0.0] : l.amp
         let total = a.reduce(0, +)
         if total > 0 {
-            let soft = 0.18 * tanh(total / 0.18)
+            let soft = 0.08 * tanh(total / 0.08)
             a = a.map { $0 * soft / total }
         }
         let n = 64
         var pts: [CGPoint] = []
         pts.reserveCapacity(n)
         for i in 0..<n {
-            let th = Double(i) / Double(n) * 2 * Double.pi
+            let th = Double(i) / Double(n) * 2 * Double.pi + l.shapeRot
             var d = 1.0
-            for j in 0..<4 { d += a[j] * sin(Double(j + 2) * th + l.liquid[j]) }
+            for j in 0..<3 { d += a[j] * sin(Double(j + 2) * th + l.liquid[j]) }
             pts.append(CGPoint(x: center.x + R * d * cos(th), y: center.y + R * d * sin(th)))
         }
         var blob = Path()
         blob.move(to: pts[0])
-        for i in 0..<n {   // closed uniform Catmull-Rom → cubic Béziers
+        for i in 0..<n {
             let p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n]
             blob.addCurve(to: p2,
                           control1: CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6),
                           control2: CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6))
         }
         blob.closeSubpath()
-        // Ends as a clean ~9pt circle at 0.6 opacity, never a dot. Fill only; no stroke.
-        c.opacity *= l.reduced ? 1 : 0.6 + 0.4 * k
-        // Soft 1pt low-opacity halo under the fill, then the 2pt glow.
-        var edge = c
-        edge.addFilter(.blur(radius: 0.75))
-        edge.fill(blob, with: .color(tint.opacity(0.35 * (light ? 0.6 : 1))))
+
+        // Settles to a clean 0.9R circle at 0.65 opacity, keeping the gradient.
+        c.opacity *= l.reduced ? 1 : 0.65 + 0.35 * gate
+
+        let glowOp = ((0.30 + 0.20 * l.bass * mix) * (l.reduced ? 1 : max(gate, 0.35))) * (lightTheme ? 0.6 : 1)
+        // Single blur ≤2.5pt for the outer glow and the feathered edge. No extra blur passes.
         var glow = c
-        glow.addFilter(.blur(radius: 2))
-        glow.fill(blob, with: .color(tint.opacity(0.5 * (light ? 0.6 : 1))))
-        c.fill(blob, with: .radialGradient(Gradient(colors: [tint, tint.opacity(0.7)]), center: center, startRadius: 0, endRadius: R * 1.1))
-        // Inner highlight, turning once every 8s; blur 1.5pt, offset 0.30R.
-        var shine = c
-        shine.clip(to: blob)
-        shine.addFilter(.blur(radius: 1.5))
-        let hc = CGPoint(x: center.x + 0.30 * R * cos(l.shine), y: center.y + 0.30 * R * sin(l.shine))
-        shine.fill(Path(ellipseIn: CGRect(x: hc.x - 0.45 * R, y: hc.y - 0.32 * R, width: 0.9 * R, height: 0.64 * R)),
-                   with: .color(.white.opacity(light ? 0.22 : 0.3)))
+        glow.addFilter(.blur(radius: 2.5))
+        glow.fill(blob, with: .color(tint.opacity(glowOp)))
+
+        let colA = tint
+        let colB = meshColor(tint, hueShift: 20, light: 0.10, grayLight: 0.12)
+        let colC = meshColor(tint, hueShift: -15, light: -0.15, grayLight: -0.18)
+        // Bass lifts the centre by up to +15% brightness.
+        let colCenter = meshColor(tint, hueShift: 0, light: 0.15 * l.bass * mix, grayLight: 0.15 * l.bass * mix)
+
+        var inner = c
+        inner.clip(to: blob)
+        // Opaque base so the beam behind cannot flash through, then three drifting radial spots (0.8R).
+        // Softness comes from the gradient falloff (no second blur, so 120 Hz can keep up).
+        inner.fill(blob, with: .color(tint))
+        let phi = [0.0, 2 * Double.pi / 3, 4 * Double.pi / 3]
+        let colors = [colA, colB, colC]
+        for sIdx in 0..<3 {
+            let px = center.x + 0.35 * R * sin(l.mesh[sIdx * 2])
+            let py = center.y + 0.30 * R * sin(l.mesh[sIdx * 2 + 1] + phi[sIdx])
+            let rad = 0.8 * R
+            let spot = Path(ellipseIn: CGRect(x: px - rad, y: py - rad, width: rad * 2, height: rad * 2))
+            inner.fill(spot, with: .radialGradient(
+                Gradient(colors: [colors[sIdx], colors[sIdx].opacity(0)]),
+                center: CGPoint(x: px, y: py), startRadius: 0, endRadius: rad))
+        }
+        // Centre brightness (bass), a soft wash at the fixed centre.
+        let cRad = 0.45 * R
+        inner.fill(Path(ellipseIn: CGRect(x: center.x - cRad, y: center.y - cRad, width: cRad * 2, height: cRad * 2)),
+                   with: .radialGradient(Gradient(colors: [colCenter.opacity(0.55), colCenter.opacity(0)]),
+                                         center: center, startRadius: 0, endRadius: cRad))
+
+        func softSpot(_ at: CGPoint, rx: Double, ry: Double, color: Color) {
+            let rect = CGRect(x: at.x - rx, y: at.y - ry, width: rx * 2, height: ry * 2)
+            inner.fill(Path(ellipseIn: rect),
+                       with: .radialGradient(Gradient(colors: [color, color.opacity(0)]),
+                                             center: at, startRadius: 0, endRadius: max(rx, ry)))
+        }
+        // Studio volume: soft white upper-left (25–35%), faint darker lower-right inner edge.
+        softSpot(CGPoint(x: center.x - 0.28 * R, y: center.y - 0.28 * R),
+                 rx: 0.50 * R, ry: 0.38 * R, color: .white.opacity(lightTheme ? 0.25 : 0.32))
+        let darker = meshColor(tint, hueShift: 0, light: -0.15, grayLight: -0.18)
+        softSpot(CGPoint(x: center.x + 0.28 * R, y: center.y + 0.30 * R),
+                 rx: 0.42 * R, ry: 0.32 * R, color: darker.opacity(lightTheme ? 0.18 : 0.22))
+
+        // Rotating highlight, 14s, offset 0.30R; opacity 0.25…0.45 from smoothed treble.
+        let hop = 0.25 + 0.20 * l.liqTreble * mix
+        softSpot(CGPoint(x: center.x + 0.30 * R * cos(l.shine), y: center.y + 0.30 * R * sin(l.shine)),
+                 rx: 0.42 * R, ry: 0.30 * R, color: .white.opacity(hop * (lightTheme ? 0.85 : 1)))
+
+        // Soft 0.6pt inner rim, 15% darker — a faint stroke, no hard rim and no extra blur.
+        let rim = meshColor(tint, hueShift: 0, light: -0.15, grayLight: -0.15)
+        inner.stroke(blob, with: .color(rim.opacity(0.35)), lineWidth: 0.6)
     }
 }
 
-/// The notch slot for Wave, Glow and Liquid. Liquid lives at up to 60 fps; Wave and Glow at 30.
-/// Resting once still. Low Power and Reduce Motion show a still frame.
+/// The notch slot for Wave, Glow and Liquid. Liquid follows the display refresh (no fps cap);
+/// Wave and Glow stay at 30 fps. Low Power and Reduce Motion show a still frame.
 struct NotchPulseArt: View {
     let style: PulseStyle
     let isRunning: Bool
@@ -280,15 +361,16 @@ struct NotchPulseArt: View {
         let live = levels != nil || isRunning
         let still = reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled
         let light = !Theme.named(themeID).isDark
-        let fps = (style == .liquid && !still) ? 60.0 : 30.0
-        TimelineView(.animation(minimumInterval: 1.0 / fps, paused: (!live || still) && settled)) { ctx in
+        // nil interval = display refresh (120 Hz on ProMotion). Liquid only; Wave/Glow stay at 30.
+        let interval: Double? = (style == .liquid && !still) ? nil : 1.0 / 30
+        TimelineView(.animation(minimumInterval: interval, paused: (!live || still) && settled)) { ctx in
             let look = clock.step(now: ctx.date.timeIntervalSinceReferenceDate, live: live, music: levels, still: still)
             Canvas(rendersAsynchronously: false) { context, _ in
                 PulseArt.draw(&context, style: style, look: look, tint: color, light: light)
             }
         }
         .frame(width: PulseArt.size.width, height: PulseArt.size.height)
-        // Keeps ticking for a moment after any change so the 400ms settle (or start) finishes.
+        // Keeps ticking for a moment after any change so the settle (or start) finishes.
         .onAppear { settle() }
         .onChange(of: live) { _, _ in settle() }
         .onChange(of: reduceMotion) { _, _ in settle() }

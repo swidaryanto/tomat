@@ -98,9 +98,9 @@ enum Snapshot {
     }
 
     /// `--pulse-check <dir>`: Motion's check. 3s of each style (TOMAT_PULSE_STYLES, default liquid)
-    /// with music, at 1x and 0.25x, on Graphite (dark) and Graphite Light.
-    /// Liquid is 60 fps on a bass-heavy signal; Wave and Glow are 30 fps on the regular song.
-    /// Folders `<style>-1x`, `<style>-025x`.
+    /// at 1x and 0.25x, on Graphite (dark) and Graphite Light.
+    /// Liquid is 60 fps and renders both music (synthetic song) and the timer wave (idle).
+    /// Wave and Glow are 30 fps, music only. Folders `<style>-<mode>-<tag>`.
     private static func renderPulseCheck(to path: String) {
         let names = (ProcessInfo.processInfo.environment["TOMAT_PULSE_STYLES"] ?? "liquid").split(separator: ",")
         let themes = ["console", "consoleLight"]
@@ -108,42 +108,46 @@ enum Snapshot {
             guard let style = PulseStyle(rawValue: String(name)) else { continue }
             let fps = style == .liquid ? 60.0 : 30.0
             let frames = Int(3 * fps)
-            let song: (Double) -> [Double] = style == .liquid ? bassHeavySong : syntheticSong
-            for (tag, rate) in [("1x", 1.0), ("025x", 0.25)] {
-                let dir = URL(fileURLWithPath: path).appendingPathComponent("\(style.rawValue)-\(tag)")
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let clocks = themes.map { _ in PulseClock() }
-                // Half a second (song time) of lead-in so the start ramp has finished by the first saved frame.
-                for i in -Int(0.5 * fps / rate)..<frames {
-                    let t = 0.5 + Double(i) / fps * rate
-                    let rows = VStack(spacing: 6) {
-                        ForEach(Array(themes.enumerated()), id: \.offset) { k, id in
-                            let theme = Theme.named(id)
-                            let p = NotchPalette.for(theme)
-                            let look = clocks[k].step(now: t, live: true, music: song(t), still: false)
-                            ZStack {
-                                NotchStripShape().fill(p.fill)
-                                NotchBeam(active: true, dark: theme.isDark, at: t)
-                                HStack(spacing: 8) {
-                                    Text("Task").font(.system(size: 11, weight: .semibold))
-                                    Spacer(minLength: 0)
-                                    Canvas { c, _ in PulseArt.draw(&c, style: style, look: look, tint: p.accent, light: !theme.isDark) }
-                                        .frame(width: PulseArt.size.width, height: PulseArt.size.height)
-                                    Spacer(minLength: 0)
-                                    Text("24:51").font(.system(size: 11, weight: .semibold).monospacedDigit())
+            let lead = style == .liquid ? 1.0 : 0.5
+            let modes: [(String, Bool)] = style == .liquid ? [("music", true), ("idle", false)] : [("music", true)]
+            for (mode, withMusic) in modes {
+                for (tag, rate) in [("1x", 1.0), ("025x", 0.25)] {
+                    let dir = URL(fileURLWithPath: path).appendingPathComponent("\(style.rawValue)-\(mode)-\(tag)")
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let clocks = themes.map { _ in PulseClock() }
+                    // Lead-in so the start ramp (and Liquid's 300ms gate) has finished by the first saved frame.
+                    for i in -Int(lead * fps / rate)..<frames {
+                        let t = lead + Double(i) / fps * rate
+                        let rows = VStack(spacing: 6) {
+                            ForEach(Array(themes.enumerated()), id: \.offset) { k, id in
+                                let theme = Theme.named(id)
+                                let p = NotchPalette.for(theme)
+                                let music: [Double]? = withMusic ? syntheticSong(t) : nil
+                                let look = clocks[k].step(now: t, live: true, music: music, still: false)
+                                ZStack {
+                                    NotchStripShape().fill(p.fill)
+                                    NotchBeam(active: true, dark: theme.isDark, at: t)
+                                    HStack(spacing: 8) {
+                                        Text("Task").font(.system(size: 11, weight: .semibold))
+                                        Spacer(minLength: 0)
+                                        Canvas { c, _ in PulseArt.draw(&c, style: style, look: look, tint: p.accent, light: !theme.isDark) }
+                                            .frame(width: PulseArt.size.width, height: PulseArt.size.height)
+                                        Spacer(minLength: 0)
+                                        Text("24:51").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    }
+                                    .foregroundStyle(p.ink)
+                                    .padding(.horizontal, NotchStripGeometry.contentInset)
                                 }
-                                .foregroundStyle(p.ink)
-                                .padding(.horizontal, NotchStripGeometry.contentInset)
+                                .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
                             }
-                            .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
                         }
-                    }
-                    .padding(8).background(Color(white: 0.5))
-                    guard i >= 0 else { continue }
-                    let r = ImageRenderer(content: rows); r.scale = 4
-                    if let img = r.nsImage, let tiff = img.tiffRepresentation,
-                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                        try? png.write(to: dir.appendingPathComponent(String(format: "f%03d.png", i)))
+                        .padding(8).background(Color(white: 0.5))
+                        guard i >= 0 else { continue }
+                        let r = ImageRenderer(content: rows); r.scale = 4
+                        if let img = r.nsImage, let tiff = img.tiffRepresentation,
+                           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                            try? png.write(to: dir.appendingPathComponent(String(format: "f%03d.png", i)))
+                        }
                     }
                 }
             }
