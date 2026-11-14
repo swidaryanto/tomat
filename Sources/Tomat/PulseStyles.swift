@@ -361,8 +361,11 @@ struct NotchPulseArt: View {
         let live = levels != nil || isRunning
         let still = reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled
         let light = !Theme.named(themeID).isDark
-        // nil interval = display refresh (120 Hz on ProMotion). Liquid only; Wave/Glow stay at 30.
-        let interval: Double? = (style == .liquid && !still) ? nil : 1.0 / 30
+        // Liquid targets ProMotion (120 Hz) with a concrete interval. Passing
+        // `minimumInterval: nil` does not tick inside the notch panel, so the blob
+        // froze as a still circle — including the timer-wave path with no music.
+        // Wave and Glow stay at 30 fps.
+        let interval = (style == .liquid && !still) ? 1.0 / 120.0 : 1.0 / 30.0
         TimelineView(.animation(minimumInterval: interval, paused: (!live || still) && settled)) { ctx in
             let look = clock.step(now: ctx.date.timeIntervalSinceReferenceDate, live: live, music: levels, still: still)
             Canvas(rendersAsynchronously: false) { context, _ in
