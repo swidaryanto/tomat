@@ -74,6 +74,83 @@ enum Snapshot {
         exit(0)
     }
 
+    /// Synthetic song for the pulse previews: a 120 bpm kick, a slow melody, busy hats.
+    static func syntheticSong(_ t: Double) -> [Double] {
+        let beat = pow(max(0, cos(t * Double.pi * 2 * 2)), 6)
+        return (0..<9).map { b in
+            let x = Double(b) / 8
+            let kick = (1 - x) * (0.25 + 0.65 * beat)
+            let melody = 0.45 * (0.5 + 0.5 * sin(t * 1.7 + x * 3)) * (1 - abs(x - 0.45))
+            let hats = x * 0.35 * (0.5 + 0.5 * sin(t * 9.1 + x * 5))
+            return min(1, kick + melody + hats)
+        }
+    }
+
+    /// Bass-heavy signal for the Liquid smoothness check: a 120 bpm kick in bands 0–2,
+    /// quiet mids, almost no treble, so the edge is driven by the smoothed bass spring.
+    static func bassHeavySong(_ t: Double) -> [Double] {
+        let beat = pow(max(0, cos(t * Double.pi * 2 * 2)), 6)
+        return (0..<9).map { b in
+            if b < 3 { return min(1, 0.28 + 0.72 * beat) }
+            if b < 6 { return min(1, 0.08 + 0.12 * beat + 0.08 * (0.5 + 0.5 * sin(t * 1.3))) }
+            return 0.04 + 0.05 * (0.5 + 0.5 * sin(t * 3.1))
+        }
+    }
+
+    /// `--pulse-check <dir>`: Motion's check. 3s of each style (TOMAT_PULSE_STYLES, default liquid)
+    /// with music, at 1x and 0.25x, on Graphite (dark) and Graphite Light.
+    /// Liquid is 60 fps on a bass-heavy signal; Wave and Glow are 30 fps on the regular song.
+    /// Folders `<style>-1x`, `<style>-025x`.
+    private static func renderPulseCheck(to path: String) {
+        let names = (ProcessInfo.processInfo.environment["TOMAT_PULSE_STYLES"] ?? "liquid").split(separator: ",")
+        let themes = ["console", "consoleLight"]
+        for name in names {
+            guard let style = PulseStyle(rawValue: String(name)) else { continue }
+            let fps = style == .liquid ? 60.0 : 30.0
+            let frames = Int(3 * fps)
+            let song: (Double) -> [Double] = style == .liquid ? bassHeavySong : syntheticSong
+            for (tag, rate) in [("1x", 1.0), ("025x", 0.25)] {
+                let dir = URL(fileURLWithPath: path).appendingPathComponent("\(style.rawValue)-\(tag)")
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let clocks = themes.map { _ in PulseClock() }
+                // Half a second (song time) of lead-in so the start ramp has finished by the first saved frame.
+                for i in -Int(0.5 * fps / rate)..<frames {
+                    let t = 0.5 + Double(i) / fps * rate
+                    let rows = VStack(spacing: 6) {
+                        ForEach(Array(themes.enumerated()), id: \.offset) { k, id in
+                            let theme = Theme.named(id)
+                            let p = NotchPalette.for(theme)
+                            let look = clocks[k].step(now: t, live: true, music: song(t), still: false)
+                            ZStack {
+                                NotchStripShape().fill(p.fill)
+                                NotchBeam(active: true, dark: theme.isDark, at: t)
+                                HStack(spacing: 8) {
+                                    Text("Task").font(.system(size: 11, weight: .semibold))
+                                    Spacer(minLength: 0)
+                                    Canvas { c, _ in PulseArt.draw(&c, style: style, look: look, tint: p.accent, light: !theme.isDark) }
+                                        .frame(width: PulseArt.size.width, height: PulseArt.size.height)
+                                    Spacer(minLength: 0)
+                                    Text("24:51").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                }
+                                .foregroundStyle(p.ink)
+                                .padding(.horizontal, NotchStripGeometry.contentInset)
+                            }
+                            .frame(width: NotchStripGeometry.width, height: NotchStripGeometry.height)
+                        }
+                    }
+                    .padding(8).background(Color(white: 0.5))
+                    guard i >= 0 else { continue }
+                    let r = ImageRenderer(content: rows); r.scale = 4
+                    if let img = r.nsImage, let tiff = img.tiffRepresentation,
+                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        try? png.write(to: dir.appendingPathComponent(String(format: "f%03d.png", i)))
+                    }
+                }
+            }
+        }
+        exit(0)
+    }
+
     /// `--pulse-clip <dir>`: Wave, Glow and Liquid in the notch on all six themes with a synthetic song,
     /// 30 fps for 5s: music to 2.6s, the timer wave to 3.8s, then stopped (eases to still). One folder per
     /// style, each frame the six themes stacked. `TOMAT_PULSE_STYLES=wave,glow` picks styles.
@@ -107,7 +184,7 @@ enum Snapshot {
                             HStack(spacing: 8) {
                                 Text("Task").font(.system(size: 11, weight: .semibold))
                                 Spacer(minLength: 0)
-                                Canvas { c, _ in PulseArt.draw(&c, style: style, look: look, tint: p.accent, alpha: live ? 1 : 0.45) }
+                                Canvas { c, _ in PulseArt.draw(&c, style: style, look: look, tint: p.accent, alpha: live ? 1 : 0.45, light: !theme.isDark) }
                                     .frame(width: PulseArt.size.width, height: PulseArt.size.height)
                                 Spacer(minLength: 0)
                                 Text("24:51").font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -188,6 +265,7 @@ enum Snapshot {
     static func runIfRequested() {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--notch-snapshot"), i + 1 < args.count { renderNotchPulses(to: args[i + 1]) }
+        if let i = args.firstIndex(of: "--pulse-check"), i + 1 < args.count { renderPulseCheck(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--pulse-clip"), i + 1 < args.count { renderPulseClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--orb-clip"), i + 1 < args.count { renderOrbClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--beam-clip"), i + 1 < args.count { renderBeamClips(to: args[i + 1]) }
