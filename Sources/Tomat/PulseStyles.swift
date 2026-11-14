@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 
 // Three more notch pulse looks, drawn with Canvas. Wave and Glow at up to 30 fps;
 // Liquid follows the display refresh (up to 120 Hz on ProMotion), Motion v3 + research notes.
@@ -344,8 +345,31 @@ enum PulseArt {
     }
 }
 
-/// The notch slot for Wave, Glow and Liquid. Liquid follows the display refresh (no fps cap);
-/// Wave and Glow stay at 30 fps. Low Power and Reduce Motion show a still frame.
+/// Ticks on the main run loop's common mode. `TimelineView(.animation)` does not fire
+/// inside the non-key notch NSPanel, so Wave, Glow and Liquid froze or ignored the song.
+@Observable
+final class PulseTicker {
+    var now = Date().timeIntervalSinceReferenceDate
+    private var timer: Timer?
+
+    func setRunning(_ running: Bool, fps: Double) {
+        timer?.invalidate()
+        timer = nil
+        guard running, fps > 0 else { return }
+        let t = Timer(timeInterval: 1.0 / fps, repeats: true) { [weak self] _ in
+            self?.now = Date().timeIntervalSinceReferenceDate
+        }
+        t.tolerance = 1.0 / fps * 0.2
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        now = Date().timeIntervalSinceReferenceDate
+    }
+
+    deinit { timer?.invalidate() }
+}
+
+/// The notch slot for Wave, Glow and Liquid. Liquid at 120 fps, Wave and Glow at 30.
+/// Low Power and Reduce Motion show a still frame.
 struct NotchPulseArt: View {
     let style: PulseStyle
     let isRunning: Bool
@@ -355,28 +379,32 @@ struct NotchPulseArt: View {
     let levels: [Double]?
     @AppStorage(Pref.theme) private var themeID = "midnight"
     @State private var clock = PulseClock()
+    @State private var ticker = PulseTicker()
     @State private var settled = false
 
     var body: some View {
         let live = levels != nil || isRunning
         let still = reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled
         let light = !Theme.named(themeID).isDark
-        // Liquid targets ProMotion (120 Hz) with a concrete interval. Passing
-        // `minimumInterval: nil` does not tick inside the notch panel, so the blob
-        // froze as a still circle — including the timer-wave path with no music.
-        // Wave and Glow stay at 30 fps.
-        let interval = (style == .liquid && !still) ? 1.0 / 120.0 : 1.0 / 30.0
-        TimelineView(.animation(minimumInterval: interval, paused: (!live || still) && settled)) { ctx in
-            let look = clock.step(now: ctx.date.timeIntervalSinceReferenceDate, live: live, music: levels, still: still)
-            Canvas(rendersAsynchronously: false) { context, _ in
-                PulseArt.draw(&context, style: style, look: look, tint: color, light: light)
-            }
+        let look = clock.step(now: ticker.now, live: live, music: levels, still: still)
+        Canvas(rendersAsynchronously: false) { context, _ in
+            PulseArt.draw(&context, style: style, look: look, tint: color, light: light)
         }
         .frame(width: PulseArt.size.width, height: PulseArt.size.height)
-        // Keeps ticking for a moment after any change so the settle (or start) finishes.
-        .onAppear { settle() }
-        .onChange(of: live) { _, _ in settle() }
-        .onChange(of: reduceMotion) { _, _ in settle() }
+        .onAppear { settle(); syncTicker(live: live, still: still) }
+        .onDisappear { ticker.setRunning(false, fps: 0) }
+        .onChange(of: live) { _, v in settle(); syncTicker(live: v, still: still) }
+        .onChange(of: reduceMotion) { _, _ in settle(); syncTicker(live: live, still: still) }
+        .onChange(of: settled) { _, _ in syncTicker(live: live, still: still) }
+#if DEV_TOOLS
+        .onChange(of: ticker.now) { _, _ in Self.trace(look: look, levels: levels) }
+#endif
+    }
+
+    private func syncTicker(live: Bool, still: Bool) {
+        let running = !((!live || still) && settled)
+        let fps = (style == .liquid && !still) ? 120.0 : 30.0
+        ticker.setRunning(running, fps: fps)
     }
 }
 
@@ -385,4 +413,26 @@ extension NotchPulseArt {
         settled = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { settled = true }
     }
+
+#if DEV_TOOLS
+    /// When `TOMAT_MUSIC_DEBUG` is set, append the levels the pulse actually saw (throttled).
+    private static var lastTrace = 0.0
+    fileprivate static func trace(look: PulseLook, levels: [Double]?) {
+        guard let dir = ProcessInfo.processInfo.environment["TOMAT_MUSIC_DEBUG"], !dir.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastTrace >= 0.1 else { return }
+        lastTrace = now
+        let maxv = levels?.max() ?? -1
+        let bands = levels?.map { String(format: "%.2f", $0) }.joined(separator: ",") ?? "nil"
+        let line = String(format: "%.3f max=%.3f energy=%.3f bass=%.3f mid=%.3f treble=%.3f bands=%@\n",
+                          now, maxv, look.energy, look.bass, look.mid, look.treble, bands)
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("levels.log")
+        try? FileManager.default.createDirectory(at: URL(fileURLWithPath: dir), withIntermediateDirectories: true)
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+#endif
 }
