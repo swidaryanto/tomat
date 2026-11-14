@@ -23,6 +23,11 @@ enum SettingsPageMotion {
     }
 }
 
+extension Notification.Name {
+    /// Posted when a Settings form's height changes, e.g. the Focus music card collapsing.
+    static let tomatSettingsPageMetricsChanged = Notification.Name("tomat.settingsPageMetricsChanged")
+}
+
 /// One page's form. No opacity, offset, or blur — the pager fades the hosting view, not this tree.
 struct SettingsPageContent: View {
     var page: SettingsView.Page
@@ -86,6 +91,7 @@ final class SettingsPager: NSView {
     private(set) var contentTop: CGFloat = 0
     private var motionToken = 0
     private var didPlace = false
+    private var metricsObserver: NSObjectProtocol?
 
     @MainActor
     init(timer: PomodoroTimer, topInset: CGFloat) {
@@ -118,6 +124,15 @@ final class SettingsPager: NSView {
         let fittedTab = tabHost.fittingSize.height
         if fittedTab.isFinite, fittedTab > 1 { tabHeight = fittedTab }
         tabHost.sizingOptions = []
+        metricsObserver = NotificationCenter.default.addObserver(
+            forName: .tomatSettingsPageMetricsChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.relayoutForContentChange()
+        }
+    }
+
+    deinit {
+        if let metricsObserver { NotificationCenter.default.removeObserver(metricsObserver) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -185,6 +200,27 @@ final class SettingsPager: NSView {
     func applyRestingFrame() {
         guard let window, let frame = frameByChangingHeight(to: windowHeight(for: page)) else { return }
         window.setFrame(frame, display: true, animate: false)
+    }
+
+    /// Re-measure every form page and resize the window so tabs-to-first-card stays 8pt.
+    /// The Focus music card posts `tomatSettingsPageMetricsChanged` when it expands or collapses.
+    func relayoutForContentChange() {
+        let width = bounds.width > 1 ? bounds.width : 480
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            pageHeights[candidate] = measuredBodyHeight(host, width: width)
+        }
+        applyPageFrames(width: width)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        guard let window, let frame = frameByChangingHeight(to: windowHeight(for: page)) else { return }
+        if abs(window.frame.height - frame.height) > 0.5 {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = SettingsPageMotion.duration
+                context.timingFunction = SettingsPageMotion.timingFunction
+                window.animator().setFrame(frame, display: true)
+            }
+        }
     }
 
     /// Full window height for a page, from the heights measured when the window was created.
@@ -578,7 +614,14 @@ private struct GeneralSection: View {
                 Label("Focus music", systemImage: "music.note")
                 Text("Lofi plays while the timer runs.")
             }
-            .onChange(of: focusMusic) { _, on in if !on { FocusMusic.shared.stop() } }
+            .onChange(of: focusMusic) { _, on in
+                if !on { FocusMusic.shared.stop() }
+                // After the card has expanded or collapsed, re-measure so the window
+                // height follows the page and the 8pt gap under the tabs stays put.
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .tomatSettingsPageMetricsChanged, object: nil)
+                }
+            }
             .onAppear { if focusMusic { FocusMusic.shared.refreshAccount() } }
             if focusMusic {
                 Picker(selection: $focusTrack) {
