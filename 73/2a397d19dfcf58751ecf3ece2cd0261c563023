@@ -1,0 +1,14 @@
+Sources/Tomat/PulseStyles.swift
+  h_ff5c9f230e2674 3,348-372,382,389-391,394-407,416-437
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "732a397d19dfcf58751ecf3ece2cd0261c563023",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
