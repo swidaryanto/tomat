@@ -155,7 +155,7 @@ final class FocusMusic {
         webView?.evaluateJavaScript("window.__tomatWant=false; var v=document.querySelector('video'); if(v){v.pause();} if(window.__tomatCtx){window.__tomatCtx.suspend();}")
     }
 
-    private static let playJS = "window.__tomatWant=true; (function(){var p=document.querySelector('.html5-video-player'); var v=document.querySelector('video'); if(window.__tomatCtx&&window.__tomatCtx.state!=='running'){window.__tomatCtx.resume();} if(!v) return 'none'; var ad=p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')); v.loop=true; if(!ad){ if(v.muted) v.muted=false; if(v.paused) v.play(); } return (ad?'ad ':'')+(v.paused?'paused ':'')+v.readyState+' '+v.currentTime;})()"
+    private static let playJS = "window.__tomatWant=true; (function(){var text=(document.body&&document.body.innerText||''); if(/Video unavailable|This video is private|This video isn't available/.test(text)) return 'unavailable'; var p=document.querySelector('.html5-video-player'); var v=document.querySelector('video'); if(window.__tomatCtx&&window.__tomatCtx.state!=='running'){window.__tomatCtx.resume();} if(!v) return 'none'; var ad=p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')); v.loop=true; if(!ad){ if(v.muted) v.muted=false; if(v.paused) v.play(); } return (ad?'ad ':'')+(v.paused?'paused ':'')+v.readyState+' '+v.currentTime;})()"
 
     // MARK: Watchdog
 
@@ -168,6 +168,7 @@ final class FocusMusic {
     @ObservationIgnored private var watchdog: Timer?
     @ObservationIgnored private var lastProgress = ""
     @ObservationIgnored private var stuckChecks = 0
+    @ObservationIgnored private var skippedTracks: Set<String> = []
 
     private func startWatchdog() {
         guard watchdog == nil else { return }
@@ -195,6 +196,7 @@ final class FocusMusic {
             MainActor.assumeIsolated {
                 guard let self, self.isPlaying else { return }
                 let state = result as? String ?? "error"
+                if state == "unavailable" { self.advanceFromUnavailableTrack(); return }
                 // Ads move too; only a frozen position (or no page at all) counts as stuck.
                 if state == self.lastProgress || state == "none" || state == "error" || state.hasPrefix("paused") {
                     self.stuckChecks += 1
@@ -208,6 +210,16 @@ final class FocusMusic {
     }
 
     func debugReload() { reloadPlayer() }
+
+    /// The chosen mix is private or taken down: move to the next Focus track so the timer is not silent.
+    private func advanceFromUnavailableTrack() {
+        skippedTracks.insert(Self.videoID)
+        guard let next = Self.tracks.first(where: { !skippedTracks.contains($0.id) }) else { return }
+        stuckChecks = 0
+        lastProgress = ""
+        UserDefaults.standard.set(next.id, forKey: Pref.focusTrack)
+        changeTrack()
+    }
 
     /// Fresh page for the current track. Keeps play/pause.
     fileprivate func reloadPlayer() {
