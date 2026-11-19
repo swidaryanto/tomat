@@ -74,6 +74,44 @@ enum Snapshot {
         exit(0)
     }
 
+    /// `--music-debug <dir>`: starts Focus music the way a running timer does, logs the player page every
+    /// 3s for 45s (state + snapshot), then quits. Uses the real cookie store, so sign-in applies.
+    private static func runMusicDebug(to path: String) {
+        let dir = URL(fileURLWithPath: path)
+        // Optional `TOMAT_MUSIC_DELAY=<seconds>`: sit idle first, like an app left open before the timer starts.
+        if let raw = ProcessInfo.processInfo.environment["TOMAT_MUSIC_DELAY"], let delay = Double(raw) {
+            RunLoop.main.run(until: Date().addingTimeInterval(delay))
+        }
+        UserDefaults.standard.set(true, forKey: Pref.focusMusic)
+        FocusMusic.shared.followTimer(running: true)
+        // `TOMAT_MUSIC_QUIET=1`: no page reads until the end. Every read wakes the web process, which hides
+        // the bug where WebKit suspends the hidden player before its audio starts.
+        let quiet = ProcessInfo.processInfo.environment["TOMAT_MUSIC_QUIET"] == "1"
+        let dumps = Int(ProcessInfo.processInfo.environment["TOMAT_MUSIC_DUMPS"] ?? "") ?? 15
+        // `TOMAT_MUSIC_EXERCISE=1`: change the volume at dump 8, switch track at 16, reload at 24. Overrides go
+        // in the volatile argument domain, so the user's saved volume and track are never touched.
+        let exercise = ProcessInfo.processInfo.environment["TOMAT_MUSIC_EXERCISE"] == "1"
+        func override(_ key: String, _ value: Any) {
+            var d = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            d[key] = value
+            UserDefaults.standard.setVolatileDomain(d, forName: UserDefaults.argumentDomain)
+        }
+        for i in 0..<dumps {
+            if exercise && i == 8 {
+                override(Pref.musicVolume, 0.35); FocusMusic.shared.applyVolume()
+            }
+            if exercise && i == 16 {
+                let other = FocusMusic.tracks.first { $0.id != FocusMusic.videoID } ?? FocusMusic.tracks[0]
+                override(Pref.focusTrack, other.id); FocusMusic.shared.changeTrack()
+            }
+            if exercise && i == 24 { FocusMusic.shared.debugReload() }
+            RunLoop.main.run(until: Date().addingTimeInterval(3))
+            if !quiet || i == dumps - 1 { FocusMusic.shared.debugDump(to: dir, tag: String(format: "%02d", i)) }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        exit(0)
+    }
+
     /// `--orb-clip <dir>`: frame sequences of Orb and Dots on Graphite with a synthetic song,
     /// at real speed and at 0.25x (30 fps, 3s each), then quits. Used to make preview clips.
     private static func renderOrbClips(to path: String) {
@@ -303,6 +341,7 @@ enum Snapshot {
         if let i = args.firstIndex(of: "--pulse-check"), i + 1 < args.count { renderPulseCheck(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--pulse-clip"), i + 1 < args.count { renderPulseClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--orb-clip"), i + 1 < args.count { renderOrbClips(to: args[i + 1]) }
+        if let i = args.firstIndex(of: "--music-debug"), i + 1 < args.count { runMusicDebug(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--beam-clip"), i + 1 < args.count { renderBeamClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--button-clip"), i + 1 < args.count { renderButtonClips(to: args[i + 1]) }
         if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count { renderSettingsPages(to: args[i + 1]) }

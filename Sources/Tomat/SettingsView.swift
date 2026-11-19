@@ -23,6 +23,11 @@ enum SettingsPageMotion {
     }
 }
 
+extension Notification.Name {
+    /// Posted when a Settings form's height changes, e.g. the Focus music card collapsing.
+    static let tomatSettingsPageMetricsChanged = Notification.Name("tomat.settingsPageMetricsChanged")
+}
+
 /// One page's form. No opacity, offset, or blur — the pager fades the hosting view, not this tree.
 struct SettingsPageContent: View {
     var page: SettingsView.Page
@@ -89,6 +94,7 @@ final class SettingsPager: NSView {
     private(set) var contentTop: CGFloat = 0
     private var motionToken = 0
     private var didPlace = false
+    private var metricsObserver: NSObjectProtocol?
 
     @MainActor
     init(timer: PomodoroTimer, topInset: CGFloat) {
@@ -121,6 +127,15 @@ final class SettingsPager: NSView {
         let fittedTab = tabHost.fittingSize.height
         if fittedTab.isFinite, fittedTab > 1 { tabHeight = fittedTab }
         tabHost.sizingOptions = []
+        metricsObserver = NotificationCenter.default.addObserver(
+            forName: .tomatSettingsPageMetricsChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.relayoutForContentChange()
+        }
+    }
+
+    deinit {
+        if let metricsObserver { NotificationCenter.default.removeObserver(metricsObserver) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -188,6 +203,27 @@ final class SettingsPager: NSView {
     func applyRestingFrame() {
         guard let window, let frame = frameByChangingHeight(to: windowHeight(for: page)) else { return }
         window.setFrame(frame, display: true, animate: false)
+    }
+
+    /// Re-measure every form page and resize the window so tabs-to-first-card stays 8pt.
+    /// The Focus music card posts `tomatSettingsPageMetricsChanged` when it expands or collapses.
+    func relayoutForContentChange() {
+        let width = bounds.width > 1 ? bounds.width : 480
+        for candidate in SettingsView.Page.allCases {
+            guard let host = hosts[candidate] else { continue }
+            pageHeights[candidate] = measuredBodyHeight(host, width: width)
+        }
+        applyPageFrames(width: width)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        guard let window, let frame = frameByChangingHeight(to: windowHeight(for: page)) else { return }
+        if abs(window.frame.height - frame.height) > 0.5 {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = SettingsPageMotion.duration
+                context.timingFunction = SettingsPageMotion.timingFunction
+                window.animator().setFrame(frame, display: true)
+            }
+        }
     }
 
     /// Full window height for a page, from the heights measured when the window was created.
@@ -504,6 +540,7 @@ private struct GeneralSection: View {
     @AppStorage(Pref.focusMusic) private var focusMusic = false
     @AppStorage(Pref.youtubeHandle) private var youtubeHandle = ""
     @AppStorage(Pref.focusTrack) private var focusTrack = FocusMusic.tracks[0].id
+    @AppStorage(Pref.musicVolume) private var musicVolume = 0.6
     @AppStorage(Pref.pulseStyle) private var pulseStyle = PulseStyle.bars.rawValue
     @AppStorage(Pref.notchBeam) private var notchBeam = true
     @AppStorage(Pref.addButtonStyle) private var addButtonStyle = AddButtonStyle.classic.rawValue
@@ -571,31 +608,6 @@ private struct GeneralSection: View {
                 Label("Notch beam", systemImage: "light.max")
                 Text("A colorful glow travels around the notch edge.")
             }
-            Toggle(isOn: $focusMusic) {
-                Label("Focus music", systemImage: "music.note")
-                Text("Lofi plays while the timer runs.")
-            }
-            .onChange(of: focusMusic) { _, on in if !on { FocusMusic.shared.stop() } }
-            .onAppear { if focusMusic { FocusMusic.shared.refreshAccount() } }
-            if focusMusic {
-                Picker(selection: $focusTrack) {
-                    ForEach(FocusMusic.tracks, id: \.id) { track in
-                        Text(track.name).tag(track.id)
-                    }
-                } label: {
-                    Label("Track", systemImage: "music.note.list")
-                }
-                .onChange(of: focusTrack) { _, _ in FocusMusic.shared.changeTrack() }
-                if youtubeHandle.isEmpty {
-                    Button("Sign in to YouTube for no ads") { FocusMusic.shared.showSignIn() }
-                } else {
-                    HStack {
-                        Text("Signed in as \(youtubeHandle)").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Change") { FocusMusic.shared.showSignIn() }
-                    }
-                }
-            }
             Toggle(isOn: $menuBarTask) {
                 Label("Show task in menu bar", systemImage: "menubar.rectangle")
             }
@@ -609,6 +621,54 @@ private struct GeneralSection: View {
                     Text(launchAtLoginError)
                 } else if launchAtLoginStatus == .requiresApproval {
                     Text("Approve Tomat in System Settings → General → Login Items.")
+                }
+            }
+        }
+        // Focus music and everything that belongs to it, in a card of its own.
+        Section {
+            Toggle(isOn: $focusMusic) {
+                Label("Focus music", systemImage: "music.note")
+                Text("Lofi plays while the timer runs.")
+            }
+            .onChange(of: focusMusic) { _, on in
+                if !on { FocusMusic.shared.stop() }
+                // After the card has expanded or collapsed, re-measure so the window
+                // height follows the page and the 8pt gap under the tabs stays put.
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .tomatSettingsPageMetricsChanged, object: nil)
+                }
+            }
+            .onAppear { if focusMusic { FocusMusic.shared.refreshAccount() } }
+            if focusMusic {
+                Picker(selection: $focusTrack) {
+                    ForEach(FocusMusic.tracks, id: \.id) { track in
+                        Text(track.name).tag(track.id)
+                    }
+                } label: {
+                    Label("Track", systemImage: "music.note.list")
+                }
+                .onChange(of: focusTrack) { _, _ in FocusMusic.shared.changeTrack() }
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Slider(value: $musicVolume, in: 0...1)
+                            .frame(width: OpacityReadout.sliderWidth)
+                        Text("\(Int((musicVolume * 100).rounded()))%")
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .frame(width: OpacityReadout.width, alignment: .trailing)
+                    }
+                } label: {
+                    Label("Volume", systemImage: "speaker.wave.2")
+                }
+                .onChange(of: musicVolume) { _, _ in FocusMusic.shared.applyVolume() }
+                if youtubeHandle.isEmpty {
+                    Button("Sign in to YouTube for no ads") { FocusMusic.shared.showSignIn() }
+                } else {
+                    HStack {
+                        Text("Signed in as \(youtubeHandle)").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Change") { FocusMusic.shared.showSignIn() }
+                    }
                 }
             }
         }
