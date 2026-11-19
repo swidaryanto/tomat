@@ -183,11 +183,19 @@ final class MusicTap: @unchecked Sendable {
             guard let pid = processPID(id), pid != me else { continue }
             let resp = responsible?(pid)
             let child = descendants.contains(pid)
-            // GPU helpers are often parented to launchd; their responsible pid is
-            // WebContent, which is itself a descendant of Tomat.
-            let mine = resp == me || child || (resp.map(descendants.contains) ?? false)
+            let name = processName(pid)
+            // WebKit XPC helpers have ppid 1 (launchd). Their responsible pid is
+            // Tomat when the app is opened normally, but the process that launched
+            // Tomat if we were started from a terminal or another app. Treat a
+            // WebKit helper as ours when it shares Tomat's responsible pid and
+            // started with or after us — not Safari, Chrome, or older helpers.
+            let inherited = isWebKitHelper(name)
+                && resp != nil && resp! > 0
+                && resp == (responsible?(me) ?? me)
+                && processStart(pid) >= processStart(me)
+            let mine = resp == me || child || (resp.map(descendants.contains) ?? false) || inherited
             if debugEnabled {
-                dump.append("id=\(id) pid=\(pid) name=\(processName(pid)) resp=\(resp.map(String.init) ?? "nil") child=\(child) own=\(mine)")
+                dump.append("id=\(id) pid=\(pid) name=\(name) resp=\(resp.map(String.init) ?? "nil") child=\(child) own=\(mine)")
             }
             if mine { owned.append(id) }
         }
@@ -212,6 +220,17 @@ final class MusicTap: @unchecked Sendable {
         proc_name(pid, &buf, UInt32(buf.count))
         return String(cString: buf)
     }
+
+    private static func isWebKitHelper(_ name: String) -> Bool {
+        name.hasPrefix("com.apple.WebKit")
+    }
+
+    private static func processStart(_ pid: pid_t) -> UInt64 {
+        var info = proc_bsdinfo()
+        let n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
+        return n > 0 ? info.pbi_start_tvsec : 0
+    }
+
 
     /// All pids whose parent chain leads to `root` (WebKit helpers spawned for our WKWebView).
     private static func descendantPIDs(of root: pid_t) -> Set<pid_t> {
