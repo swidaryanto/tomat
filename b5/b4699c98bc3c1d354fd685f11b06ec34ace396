@@ -1,0 +1,14 @@
+Sources/Tomat/MusicTap.swift
+  h_ff5c9f230e2674 186-196,198,224-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b5b4699c98bc3c1d354fd685f11b06ec34ace396",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
