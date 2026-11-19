@@ -1,0 +1,30 @@
+Sources/Tomat/ContentView.swift
+  h_ff5c9f230e2674 15,88,97,112
+Sources/Tomat/MetalButton.swift
+  h_ff5c9f230e2674 1-777
+Sources/Tomat/MusicTap.swift
+  h_ff5c9f230e2674 36-39,45-52,65-69,76-79,81-86,167-169,172,179-276
+Sources/Tomat/NotchStrip.swift
+  h_ff5c9f230e2674 354,367-369,391-393
+Sources/Tomat/Prefs.swift
+  h_ff5c9f230e2674 56,58
+Sources/Tomat/PulseStyles.swift
+  h_ff5c9f230e2674 1-438
+Sources/Tomat/SettingsView.swift
+  h_ff5c9f230e2674 39-42,80,86,158,230,357-362,367,370-371,412,417-419,546,593-598,718
+Sources/Tomat/Snapshot.swift
+  h_ff5c9f230e2674 46-76,146-281,341-342,346
+THIRD_PARTY_NOTICES.md
+  h_ff5c9f230e2674 1-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bc6793fe69b067de577ce3a81faae6ab551c052e",
+  "prompts": {},
+  "humans": {
+    "h_ff5c9f230e2674": {
+      "author": "swidaryanto <53956727+swidaryanto@users.noreply.github.com>"
+    }
+  }
+}
