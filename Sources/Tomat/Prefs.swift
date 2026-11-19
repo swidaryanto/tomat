@@ -53,8 +53,9 @@ enum Pref {
     }
 
     static let focusMusic = "focusMusic"       // mocha. lofi in the notch
+    static let addButtonStyle = "addButtonStyle" // AddButtonStyle: "classic", "chromatic", "silver", "gold"
     static let notchBeam = "notchBeam"         // glow travelling along the notch edge during focus
-    static let pulseStyle = "pulseStyle"       // notch pulse: "bars", "orb" or "dots"
+    static let pulseStyle = "pulseStyle"       // notch pulse: "bars", "orb", "dots", "wave", "glow" or "liquid"
     static let musicVolume = "musicVolume"     // Focus music volume, 0…1
     static let focusTrack = "focusTrack"       // YouTube video ID of the chosen focus track
     static let youtubeHandle = "youtubeHandle" // "@handle" once signed in to YouTube, else ""

@@ -12,6 +12,7 @@ struct ContentView: View {
     @Environment(PomodoroTimer.self) private var timer
     @AppStorage(Pref.theme) private var themeID = "midnight"
     @AppStorage(Pref.clickSound) private var clickSound = true
+    @AppStorage(Pref.addButtonStyle) private var addButtonStyle = AddButtonStyle.classic.rawValue
     @State private var adding = false
     @State private var listCrowded = false
 
@@ -84,9 +85,7 @@ struct ContentView: View {
     /// with room below the list the button floats in the corner; when the list fills the window
     /// it shrinks into a tomato "Add" pill on a footer bar, so it never sits on top of the last task.
     private var toolbar: some View {
-        let tomato = LinearGradient(colors: [Color(red: 0.96, green: 0.38, blue: 0.30), Color(red: 0.82, green: 0.22, blue: 0.17)],
-                                    startPoint: .top, endPoint: .bottom)
-        return Group {
+        Group {
             if listCrowded {
                 VStack(spacing: 0) {
                     hairline
@@ -95,15 +94,7 @@ struct ContentView: View {
                         settingsButton
                         Spacer()
                         Button { adding = true } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "plus").font(.system(size: 12, weight: .bold))
-                                Text("Add").font(.system(size: 13, weight: .semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .frame(height: 28)
-                            .background(Capsule().fill(tomato))
-                            .contentShape(Capsule())
+                            AddTaskButtonLabel(style: .current(addButtonStyle), theme: theme, pill: true)
                         }
                         .buttonStyle(.plain)
                         .help("Add task")
@@ -118,15 +109,7 @@ struct ContentView: View {
                     settingsButton
                     Spacer()
                     Button { adding = true } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(
-                                Circle().fill(tomato)
-                                    .shadow(color: Color(red: 0.6, green: 0.1, blue: 0.05).opacity(0.45), radius: 5, y: 2)
-                            )
-                            .contentShape(Circle())
+                        AddTaskButtonLabel(style: .current(addButtonStyle), theme: theme, pill: false)
                     }
                     .buttonStyle(.plain)
                     .help("Add task")
