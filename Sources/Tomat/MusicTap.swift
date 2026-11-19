@@ -33,13 +33,23 @@ final class MusicTap: @unchecked Sendable {
         guard procID == nil else { return true }
         guard !gaveUp else { return true }
         let processes = Self.ownedWebKitAudioProcesses()
-        guard !processes.isEmpty else { return false }
+        guard !processes.isEmpty else {
+            Self.log("start: no owned WebKit audio process yet")
+            return false
+        }
 
         let desc = CATapDescription(stereoMixdownOfProcesses: processes)
         desc.isPrivate = true
         desc.muteBehavior = .unmuted
         var tap = AudioObjectID(kAudioObjectUnknown)
-        guard AudioHardwareCreateProcessTap(desc, &tap) == noErr else { gaveUp = true; return true }
+        let tapStatus = AudioHardwareCreateProcessTap(desc, &tap)
+        guard tapStatus == noErr else {
+            // Permission denial or unsupported: don't retry this launch, so the
+            // system prompt (if any) is shown once. The user has to click Allow.
+            Self.log("CreateProcessTap failed status=\(tapStatus) processes=\(processes)")
+            gaveUp = true
+            return true
+        }
         tapID = tap
 
         let uid = UUID().uuidString
@@ -52,16 +62,28 @@ final class MusicTap: @unchecked Sendable {
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
         ]
         var dev = AudioObjectID(kAudioObjectUnknown)
-        guard AudioHardwareCreateAggregateDevice(dict as CFDictionary, &dev) == noErr else { stop(); gaveUp = true; return true }
+        let aggStatus = AudioHardwareCreateAggregateDevice(dict as CFDictionary, &dev)
+        guard aggStatus == noErr else {
+            Self.log("CreateAggregateDevice failed status=\(aggStatus)")
+            stop(); gaveUp = true; return true
+        }
         deviceID = dev
 
         var pid: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&pid, dev, queue) { [weak self] _, input, _, _, _ in
             self?.consume(input)
         }
-        guard status == noErr, let pid else { stop(); gaveUp = true; return true }
+        guard status == noErr, let pid else {
+            Self.log("CreateIOProcID failed status=\(status)")
+            stop(); gaveUp = true; return true
+        }
         procID = pid
-        guard AudioDeviceStart(dev, pid) == noErr else { stop(); gaveUp = true; return true }
+        let startStatus = AudioDeviceStart(dev, pid)
+        guard startStatus == noErr else {
+            Self.log("AudioDeviceStart failed status=\(startStatus)")
+            stop(); gaveUp = true; return true
+        }
+        Self.log("started tap processes=\(processes)")
         return true
     }
 
@@ -142,22 +164,97 @@ final class MusicTap: @unchecked Sendable {
         return unsafeBitCast(sym, to: ResponsibleFn.self)
     }()
 
+    /// WebKit plays the song in a GPU/WebContent helper, not in Tomat's pid. Those helpers
+    /// are often parented to launchd, so a responsible-pid check alone can miss them.
+    /// Take any Core Audio process object Tomat owns: responsible pid or process-tree descendant.
     private static func ownedWebKitAudioProcesses() -> [AudioObjectID] {
         let me = getpid()
+        let descendants = descendantPIDs(of: me)
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
                                               mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.filter { id in
-            var pidAddr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID,
-                                                     mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var pid: pid_t = 0
-            var s = UInt32(MemoryLayout<pid_t>.size)
-            guard AudioObjectGetPropertyData(id, &pidAddr, 0, nil, &s, &pid) == noErr else { return false }
-            // Tomat itself is silent; the song plays from WebKit's GPU process, which Tomat is responsible for.
-            return pid != me && responsible?(pid) == me
+
+        var owned: [AudioObjectID] = []
+        var dump: [String] = []
+        for id in ids {
+            guard let pid = processPID(id), pid != me else { continue }
+            let resp = responsible?(pid)
+            let child = descendants.contains(pid)
+            // GPU helpers are often parented to launchd; their responsible pid is
+            // WebContent, which is itself a descendant of Tomat.
+            let mine = resp == me || child || (resp.map(descendants.contains) ?? false)
+            if debugEnabled {
+                dump.append("id=\(id) pid=\(pid) name=\(processName(pid)) resp=\(resp.map(String.init) ?? "nil") child=\(child) own=\(mine)")
+            }
+            if mine { owned.append(id) }
+        }
+        if debugEnabled {
+            log("audio-process objects \(ids.count), owned \(owned.count) me=\(me)")
+            dump.forEach { log($0) }
+        }
+        return owned
+    }
+
+    private static func processPID(_ id: AudioObjectID) -> pid_t? {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var pid: pid_t = 0
+        var s = UInt32(MemoryLayout<pid_t>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &s, &pid) == noErr else { return nil }
+        return pid
+    }
+
+    private static func processName(_ pid: pid_t) -> String {
+        var buf = [CChar](repeating: 0, count: 64)
+        proc_name(pid, &buf, UInt32(buf.count))
+        return String(cString: buf)
+    }
+
+    /// All pids whose parent chain leads to `root` (WebKit helpers spawned for our WKWebView).
+    private static func descendantPIDs(of root: pid_t) -> Set<pid_t> {
+        let bufSize = proc_listallpids(nil, 0)
+        guard bufSize > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(bufSize))
+        let n = proc_listallpids(&pids, Int32(MemoryLayout<pid_t>.stride * pids.count))
+        guard n > 0 else { return [] }
+        var parent: [pid_t: pid_t] = [:]
+        for pid in pids.prefix(Int(n)) where pid > 0 {
+            var info = proc_bsdshortinfo()
+            let bytes = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdshortinfo>.size))
+            if bytes > 0 { parent[pid] = pid_t(info.pbsi_ppid) }
+        }
+        var owned: Set<pid_t> = []
+        for pid in parent.keys where pid != root {
+            var cur = pid
+            var hops = 0
+            while hops < 16, let p = parent[cur], p > 0 {
+                if p == root { owned.insert(pid); break }
+                if p == cur { break }
+                cur = p
+                hops += 1
+            }
+        }
+        return owned
+    }
+
+    // MARK: - Debug
+
+    private static var debugEnabled: Bool {
+        ProcessInfo.processInfo.environment["TOMAT_MUSIC_DEBUG"]?.isEmpty == false
+    }
+
+    private static func log(_ line: String) {
+        guard debugEnabled, let dir = ProcessInfo.processInfo.environment["TOMAT_MUSIC_DEBUG"], !dir.isEmpty else { return }
+        let text = "\(Date()) [MusicTap] \(line)\n"
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("tap.log")
+        try? FileManager.default.createDirectory(at: URL(fileURLWithPath: dir), withIntermediateDirectories: true)
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close()
+        } else {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 }
