@@ -968,12 +968,18 @@ enum SettingsChrome {
     }
 
     static func resolvedName(of appearance: NSAppearance) -> NSAppearance.Name? {
-        appearance.bestMatch(from: [
+        let known: [NSAppearance.Name] = [
             .accessibilityHighContrastDarkAqua,
             .accessibilityHighContrastAqua,
             .darkAqua,
             .aqua,
-        ])
+        ]
+        // Prefer the appearance's own name. On macOS 26 a high-contrast
+        // appearance is stored as Aqua or Dark Aqua, and bestMatch agrees.
+        if known.contains(appearance.name) {
+            return appearance.name
+        }
+        return appearance.bestMatch(from: known)
     }
 
     static func colorScheme(interface name: NSAppearance.Name) -> ColorScheme {
