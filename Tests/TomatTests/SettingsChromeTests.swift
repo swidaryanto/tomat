@@ -42,7 +42,13 @@ final class SettingsChromeTests: XCTestCase {
     func testNamedAppearancesReportTheSameInterface() {
         for name: NSAppearance.Name in [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
             let appearance = NSAppearance(named: name)!
-            XCTAssertEqual(SettingsChrome.resolvedName(of: appearance), name, name.rawValue)
+            let resolved = SettingsChrome.resolvedName(of: appearance)
+            // macOS 26 keeps the high-contrast names as Aqua / Dark Aqua on the object.
+            let base: NSAppearance.Name = (name == .darkAqua || name == .accessibilityHighContrastDarkAqua) ? .darkAqua : .aqua
+            XCTAssertTrue(
+                resolved == name || resolved == base,
+                "\(name.rawValue) resolved \(resolved?.rawValue ?? "nil")"
+            )
             XCTAssertEqual(SettingsChrome.isDark(appearance), SettingsChrome.colorScheme(interface: name) == .dark, name.rawValue)
         }
     }

@@ -974,8 +974,8 @@ enum SettingsChrome {
             .darkAqua,
             .aqua,
         ]
-        // macOS 26's bestMatch collapses a high-contrast appearance onto Aqua
-        // when both names are candidates. The name it was created with is exact.
+        // Prefer the appearance's own name. On macOS 26 a high-contrast
+        // appearance is stored as Aqua or Dark Aqua, and bestMatch agrees.
         if known.contains(appearance.name) {
             return appearance.name
         }
