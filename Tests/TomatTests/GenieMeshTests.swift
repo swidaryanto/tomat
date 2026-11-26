@@ -170,7 +170,8 @@ final class GenieMeshTests: XCTestCase {
         XCTAssertEqual(GenieMesh.FrameStats.percentile(samples, 0), 10, accuracy: 0.001)
         XCTAssertEqual(GenieMesh.FrameStats.percentile(samples, 1), 40, accuracy: 0.001)
         XCTAssertTrue(GenieMesh.FrameStats.percentile([], 0.5).isNaN)
-        XCTAssertEqual(GenieMesh.FrameStats.droppedCount(samples), 1)
+        // 25ms threshold: 30 and 40 both count, 10 and 20 do not.
+        XCTAssertEqual(GenieMesh.FrameStats.droppedCount(samples), 2)
         XCTAssertEqual(GenieMesh.FrameStats.droppedCount([16.0, 16.0, 16.0]), 0)
     }
 

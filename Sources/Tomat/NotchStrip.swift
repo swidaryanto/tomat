@@ -2,8 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Black strip centered on the top edge of the screen that carries the menu bar.
-/// 185×34pt. The top corners flare out by a 6pt quarter circle (the MacBook Air notch),
-/// and the bottom corners are an 11pt radius. Both were measured off the mockup at 2×.
+/// 185×28pt, square across the top, with an 11pt radius on the bottom corners.
 enum NotchStripGeometry {
     static let width: CGFloat = 185
     static let height: CGFloat = 28
@@ -11,7 +10,7 @@ enum NotchStripGeometry {
     static let topFlare: CGFloat = 0
     /// Bottom corners. The mockup's curve fits an 11pt circle; "about 10pt" is that corner.
     static let bottomRadius: CGFloat = 11
-    /// 10pt inside the straight walls, so the title clears the flare.
+    /// Padding from the side edge to the title.
     static let contentInset: CGFloat = topFlare + 14
 
     /// Quarter-circle cubic. `start` and `end` are 90° apart on the circle around `center`.
@@ -78,6 +77,8 @@ enum NotchStripGeometry {
         let k = circleKappa
         let bx = end.x - center.x
         let by = end.y - center.y
+        // A zero flare is a square corner. A zero-length curve makes winding fill leak outside the strip.
+        if abs(bx) < 0.001 && abs(by) < 0.001 { return }
         // Quarter turn of the radius at `end`, back along the arc.
         let turnX = -by
         let turnY = bx

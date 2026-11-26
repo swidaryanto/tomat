@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Tomat
 
-/// 185×34, top edge flush with the screen, centered. A display whose origin isn't zero stays put the same way.
+/// 185×28, top edge flush with the screen, centered. A display whose origin isn't zero stays put the same way.
 final class NotchStripPlacementTests: XCTestCase {
     func testFlushWithTheTopOfTheMainScreen() {
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -10,7 +10,7 @@ final class NotchStripPlacementTests: XCTestCase {
         XCTAssertEqual(frame.width, NotchStripGeometry.width)
         XCTAssertEqual(frame.height, NotchStripGeometry.height)
         XCTAssertEqual(frame.width, 185, accuracy: 0.001)
-        XCTAssertEqual(frame.height, 34, accuracy: 0.001)
+        XCTAssertEqual(frame.height, 28, accuracy: 0.001)
         XCTAssertEqual(frame.maxY, screen.maxY, accuracy: 0.001)
         XCTAssertEqual(frame.midX, screen.midX, accuracy: 0.001)
     }
@@ -20,7 +20,7 @@ final class NotchStripPlacementTests: XCTestCase {
         let frame = NotchStripPlacement.frame(on: screen)
         XCTAssertEqual(frame.maxY, screen.maxY, accuracy: 0.001)
         XCTAssertEqual(frame.midX, screen.midX, accuracy: 0.001)
-        XCTAssertEqual(frame.minY, screen.maxY - 34, accuracy: 0.001)
+        XCTAssertEqual(frame.minY, screen.maxY - 28, accuracy: 0.001)
     }
 }
 
@@ -29,9 +29,9 @@ final class NotchStripShapeTests: XCTestCase {
     private let rect = CGRect(x: 0, y: 0, width: NotchStripGeometry.width, height: NotchStripGeometry.height)
 
     func testMeasuredRadii() {
-        XCTAssertEqual(NotchStripGeometry.topFlare, 6)
+        XCTAssertEqual(NotchStripGeometry.topFlare, 0)
         XCTAssertEqual(NotchStripGeometry.bottomRadius, 11)
-        XCTAssertEqual(NotchStripGeometry.contentInset, 16)
+        XCTAssertEqual(NotchStripGeometry.contentInset, 14)
     }
 
     func testBodyAndEndsAreFilled() {
@@ -40,16 +40,14 @@ final class NotchStripShapeTests: XCTestCase {
         XCTAssertTrue(NotchStripGeometry.contains(CGPoint(x: rect.midX, y: rect.height - 1), in: rect))
     }
 
-    func testTopCornersFlarePastTheSideWalls() {
-        let wall = NotchStripGeometry.topFlare
-        // Beside the straight wall, mid-height: outside. Up in the ear: inside.
-        XCTAssertFalse(NotchStripGeometry.contains(CGPoint(x: wall - 0.5, y: rect.midY), in: rect))
-        XCTAssertTrue(NotchStripGeometry.contains(CGPoint(x: wall + 0.5, y: rect.midY), in: rect))
+    func testTopEdgeIsSquare() {
+        // No ear: the top corners are filled, and just outside the side wall is clear.
+        XCTAssertFalse(NotchStripGeometry.contains(CGPoint(x: -0.5, y: rect.midY), in: rect))
+        XCTAssertFalse(NotchStripGeometry.contains(CGPoint(x: rect.width + 0.5, y: rect.midY), in: rect))
         XCTAssertTrue(NotchStripGeometry.contains(CGPoint(x: 0.4, y: 0.4), in: rect))
         XCTAssertTrue(NotchStripGeometry.contains(CGPoint(x: rect.width - 0.4, y: 0.4), in: rect))
-        // The concave bite under each ear is clear, so the menu bar shows through.
-        XCTAssertFalse(NotchStripGeometry.contains(CGPoint(x: 0.8, y: 4), in: rect))
-        XCTAssertFalse(NotchStripGeometry.contains(CGPoint(x: rect.width - 0.8, y: 4), in: rect))
+        XCTAssertTrue(NotchStripGeometry.contains(CGPoint(x: 0.8, y: 4), in: rect))
+        XCTAssertTrue(NotchStripGeometry.contains(CGPoint(x: rect.width - 0.8, y: 4), in: rect))
     }
 
     func testBottomCornersAreRoundedOff() {
