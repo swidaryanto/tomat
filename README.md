@@ -4,14 +4,19 @@ A Pomodoro timer that lives in the macOS menu bar. Each theme draws the timer as
 
 ## Features
 
-- **Pomodoro cycle**: 25 min focus, 5 min short break, and a 15 min long break after every 4th focus session (all adjustable in Settings).
-- **Task list**: give each task its own time box; ticking one off moves the timer on to the next. The list's tooltip shows how many focus sessions and minutes you've logged today; that count resets at midnight.
+- **Pomodoro cycle**: 25 min focus, 5 min short break, and a 15 min long break after every 4th focus session (all adjustable on the Timer tab).
+- **Task list**: give each task its own time box; ticking one off moves the timer on to the next. A finished focus session ticks the current task off too (on by default). The list's tooltip shows how many focus sessions and minutes you've logged today; that count resets at midnight.
 - **Focus mode**: while a session runs the list folds away to a "Now / Up next" strip. Shrink the window and it becomes a compact mini strip.
-- **Side tab**: while a session is running or paused, a small tab sits on the right edge of the screen (on by default; turn it off in Settings). Click it to open the task list; click again to hide the window. The floating mini strip stays hidden while the tab is up.
-- **Notch strip**: a black strip centered on the top edge of the screen, with the current task on the left and the timer on the right. It stays above the menu bar, on every Space, and over full-screen apps.
+- **Side tab**: while a session is running or paused, a small tab sits on the right edge of the screen (the default mini strip; Device, Minimal, and Notch are the others). Click it to open the task list; click again to hide the window. The floating mini strip stays hidden while the tab is up.
+- **Notch**: with the mini strip set to Notch, a strip in the theme's colours sits centered on the top edge, task on the left and timer on the right. It stays above the menu bar, on every Space, and over full-screen apps. With no task name, a pulse between them follows focus music, or a quiet wave with the timer: Bars, Orb, Dots, Wave, Glow, or Liquid. The notch beam travels the edge (on by default; off in Low Power Mode).
+- **Focus music**: lofi from YouTube while the timer runs, pausing when the timer does (off by default). Tracks are Morning frog, Windy puppy, Frog therapy, Autumn kitty, and Autumn paws. Sign in to YouTube in Settings to skip ads.
 - **Overtime**: when time runs out the timer keeps counting, so you can discard or include the extra minutes.
 - **Themes**: Midnight, Graphite, Graphite Light, LED, Radio and Stopwatch.
-- **Global shortcut**: ⌃⌥Space starts and pauses the timer from anywhere (⇧⌘Space or ⌃⌥P in Settings).
+- **Global shortcut**: ⌃⌥Space starts and pauses the timer from anywhere (⇧⌘Space, ⌃⌥P, or Off in Settings).
+
+Settings (⌘,) has four tabs: General, Timer, Sounds, and Themes. General is the hotkey, float on top, the mini strip, the pulse, the notch beam, launch at login, and focus music (track and volume). Timer is the session lengths. Sounds is button volume and the focus chime; the speaker under the list mutes key clicks. Themes is the six looks above.
+
+The notch pulse listens to Tomat's own focus music, so macOS asks once for audio capture. The prompt is `NSAudioCaptureUsageDescription` in `App/Info.plist` ("Tomat listens to its focus music so the notch pulse can follow the song."). `./bundle.sh` writes the same key. The sandboxed build also sets `com.apple.security.device.audio-input` in `App/Tomat.entitlements`.
 
 ## Requirements
 
@@ -57,12 +62,14 @@ The snapshot has no title bar, so the ••• menu appears to overlap the devi
 | Path | What's in it |
 |---|---|
 | `Sources/Tomat/AppDelegate.swift` | Menu bar item, main window, window sizing |
-| `Sources/Tomat/NotchStrip.swift` | The black strip on the top edge of the screen |
+| `Sources/Tomat/NotchStrip.swift` | The top-edge strip, its pulse, and the beam |
+| `Sources/Tomat/FocusMusic.swift` | Lofi from YouTube while the timer runs |
+| `Sources/Tomat/MusicTap.swift` | Listens to that playback for the notch pulse |
 | `Sources/Tomat/PomodoroTimer.swift` | Timer, phases and tasks |
 | `Sources/Tomat/Theme.swift` | Theme colours and layouts |
 | `Sources/Tomat/DeviceView.swift` | The timer "hardware" for each theme, and the mini strip |
 | `Sources/Tomat/TaskListView.swift` | Task list |
-| `Sources/Tomat/SettingsView.swift` | Settings (General, Sounds, Themes) |
+| `Sources/Tomat/SettingsView.swift` | Settings (General, Timer, Sounds, Themes) |
 | `Sources/Tomat/Snapshot.swift` | The dev render flags |
 | `Tests/TomatTests/` | Unit tests (`swift test`) |
 | `Package.swift` | SwiftPM package (macOS 15, Swift tools 6.0) |
