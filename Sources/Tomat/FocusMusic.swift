@@ -2,8 +2,9 @@ import AppKit
 import Observation
 import WebKit
 
-/// Plays the chosen lofi mix from YouTube in a hidden web view.
-/// Shown in the notch only when the Settings toggle is on.
+/// Plays the chosen lofi mix from YouTube in a hidden web view while the timer runs
+/// and the Settings toggle is on. Pausing the timer pauses it. The notch pulse
+/// follows that playback when the song is playing.
 @MainActor
 @Observable
 final class FocusMusic {

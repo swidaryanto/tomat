@@ -38,9 +38,11 @@ enum Pref {
     static let miniStripSideTabMigrated = "miniStripSideTabMigrated"
     static let sideTabFraction = "sideTabFraction" // 0 top … 1 bottom along the screen edge
     static let floatOnTop = "floatOnTop"         // "never" | "running" | "always"
-    static let miniStyle = "miniStyle"           // MiniStyle.device | .minimal | .sideTab
+    static let miniStyle = "miniStyle"           // MiniStyle.device | .minimal | .sideTab | .notch
 
-    /// What the shrunk timer is. Side tab replaces the floating strip with the edge tab.
+    /// What the shrunk timer is.
+    /// Device and Minimal are the floating strip. Side tab replaces it with the edge tab,
+    /// and Notch replaces it with the top-edge strip.
     enum MiniStyle {
         static let device = "device"
         static let minimal = "minimal"
@@ -52,9 +54,9 @@ enum Pref {
         static func showsSideTab(_ style: String) -> Bool { style == sideTab }
     }
 
-    static let focusMusic = "focusMusic"       // mocha. lofi in the notch
+    static let focusMusic = "focusMusic"       // YouTube lofi while the timer runs
     static let addButtonStyle = "addButtonStyle" // AddButtonStyle: "classic", "chromatic", "silver", "gold"
-    static let notchBeam = "notchBeam"         // glow travelling along the notch edge during focus
+    static let notchBeam = "notchBeam"         // edge glow while the notch is up; hidden in Low Power Mode and with Reduce Motion
     static let pulseStyle = "pulseStyle"       // notch pulse: "bars", "orb", "dots", "wave", "glow" or "liquid"
     static let musicVolume = "musicVolume"     // Focus music volume, 0…1
     static let focusTrack = "focusTrack"       // YouTube video ID of the chosen focus track
@@ -101,7 +103,8 @@ enum Pref {
         defaults.removeObject(forKey: showSideTab)
     }
 
-    /// Edge tab is on only when Mini strip is Side tab. Device and Minimal keep the floating strip.
+    /// Edge tab is on only when Mini strip is Side tab.
+    /// Device and Minimal keep the floating strip. Notch hides that window and uses the top-edge strip.
     static func showsSideTab(in defaults: UserDefaults = .standard) -> Bool {
         MiniStyle.showsSideTab(defaults.string(forKey: miniStyle) ?? MiniStyle.device)
     }

@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import UserNotifications
 
+/// One segment of a Pomodoro cycle. `minutes` is that segment's length from Settings.
 enum Phase: String, CaseIterable, Identifiable {
     case focus, shortBreak, longBreak
 
@@ -33,6 +34,7 @@ enum Phase: String, CaseIterable, Identifiable {
     }
 }
 
+/// A task-list row. `minutes` is its time box; `done` means it has been ticked off.
 struct TaskItem: Identifiable, Codable, Equatable {
     var id = UUID()
     var title: String

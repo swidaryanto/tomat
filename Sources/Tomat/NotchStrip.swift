@@ -129,7 +129,9 @@ struct NotchStripShape: Shape {
     }
 }
 
-/// Task title on the left, countdown on the right. Nothing else.
+/// Task title on the left and the countdown on the right. An empty title centers the
+/// clock. A placeholder title (no task yet) puts the pulse between them, and focus
+/// music adds play/pause after the time. The beam sits behind that row.
 struct NotchStripFace: View {
     var title: String
     var time: String
@@ -146,7 +148,8 @@ struct NotchStripFace: View {
     var fill: Color = .black
     var ink: Color = .white
     var accent: Color = Color(red: 1.0, green: 0.45, blue: 0.36)
-    /// Border beam along the bottom edge (focus running, Settings on, no reduced motion).
+    /// Draw the border beam. Reduce Motion hides it here. Callers pass false when the
+    /// Settings toggle is off or Low Power Mode is on.
     var beamActive = false
     var beamDark = true
     /// Frozen beam time, for snapshots.
@@ -372,8 +375,8 @@ enum PulseStyle: String, CaseIterable {
     }
 }
 
-/// The notch pulse in the chosen style. Bars, Orb and Dots all follow the same nine
-/// bass-to-treble levels while music plays, and a gentle timer wave otherwise.
+/// The notch pulse in the chosen style. Bars, Orb, Dots, Wave, Glow, and Liquid follow
+/// the nine bass-to-treble levels while music plays, and a gentle timer wave otherwise.
 struct NotchPulseBars: View {
     let isRunning: Bool
     let reduceMotion: Bool
