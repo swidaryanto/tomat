@@ -357,6 +357,60 @@ final class DurationLimitTests: XCTestCase {
     }
 }
 
+/// Settings lets a short break be 1–4 minutes, under the five-minute floor the −/+ keys use.
+final class ShortBreakAdjustTests: XCTestCase {
+    @MainActor
+    func testMinusOnAOneMinuteShortBreakDoesNotLengthenIt() {
+        let timer = shortBreak(seconds: 60)
+        timer.adjust(minutes: -5)
+        XCTAssertEqual(timer.duration, 60)
+        XCTAssertEqual(timer.phase, .shortBreak)
+    }
+
+    @MainActor
+    func testMinusOnAFourMinuteShortBreakStaysPut() {
+        let timer = shortBreak(seconds: 4 * 60)
+        timer.adjust(minutes: -5)
+        XCTAssertEqual(timer.duration, 4 * 60)
+    }
+
+    @MainActor
+    func testPlusOnAOneMinuteShortBreakAddsFiveMinutes() {
+        let timer = shortBreak(seconds: 60)
+        timer.adjust(minutes: 5)
+        XCTAssertEqual(timer.duration, 6 * 60)
+    }
+
+    @MainActor
+    func testMinusOnASixMinuteBreakClampsAtFive() {
+        let timer = shortBreak(seconds: 6 * 60)
+        timer.adjust(minutes: -5)
+        XCTAssertEqual(timer.duration, DurationLimit.minimumSeconds)
+    }
+
+    @MainActor
+    func testShortBreakAdjustLeavesTheTaskTimeBoxAlone() {
+        let box = IsolatedDefaults()
+        let timer = makeTimer(box)
+        timer.addTask("Write")
+        timer.setTaskMinutes(timer.tasks[0], 25)
+        timer.select(.shortBreak)
+        timer.pose(duration: 60, elapsed: 0, running: false, label: "Write")
+        timer.adjust(minutes: -5)
+        timer.adjust(minutes: 5)
+        XCTAssertEqual(timer.tasks[0].minutes, 25)
+        XCTAssertEqual(timer.duration, 6 * 60)
+    }
+
+    @MainActor
+    private func shortBreak(seconds: TimeInterval) -> PomodoroTimer {
+        let timer = makeTimer(IsolatedDefaults())
+        timer.select(.shortBreak)
+        timer.pose(duration: seconds, elapsed: 0, running: false, label: "")
+        return timer
+    }
+}
+
 /// Finishing a focus session ticks off the task on the timer when the setting is on.
 final class AutoCompleteTaskTests: XCTestCase {
     @MainActor

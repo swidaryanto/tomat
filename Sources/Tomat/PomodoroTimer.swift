@@ -164,8 +164,13 @@ final class PomodoroTimer {
 
     /// −/+ keys. Adding time while in overtime pulls you back into the countdown.
     /// During focus the active task's time box follows along, never below `DurationLimit`.
+    /// A short break can already sit under that floor (Settings allows 1 minute).
+    /// Shortening it leaves the length alone instead of raising it to five minutes.
     func adjust(minutes: Int) {
-        duration = max(DurationLimit.minimumSeconds, duration + TimeInterval(minutes * 60))
+        let floor = DurationLimit.minimumSeconds
+        // Already under the floor: "−" must not clamp upward.
+        guard minutes > 0 || duration >= floor else { return }
+        duration = max(floor, duration + TimeInterval(minutes * 60))
         if !isOvertime { lastOvertimeMinute = -1 }
         if phase == .focus, let i = activeIndex {
             tasks[i].minutes = max(DurationLimit.minimumMinutes, Int(duration / 60))
