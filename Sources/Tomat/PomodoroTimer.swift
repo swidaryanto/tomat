@@ -189,9 +189,11 @@ final class PomodoroTimer {
     /// Cup icon: focus → short break, any break → focus.
     func toggleBreak() { select(phase == .focus ? .shortBreak : .focus) }
 
-    /// Picks up changed durations from Settings, unless a session is in progress.
-    func refreshIdleDuration() {
-        guard !isActive else { return }
+    /// Picks up a changed duration from Settings, unless a session is in progress.
+    /// `changed` is the stepper that moved. A different phase must not wipe a +/−
+    /// nudge on the idle session that is showing.
+    func refreshIdleDuration(for changed: Phase) {
+        guard !isActive, changed == phase else { return }
         select(phase)
     }
 
