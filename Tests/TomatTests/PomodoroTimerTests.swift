@@ -515,6 +515,22 @@ private func readDaily(_ defaults: UserDefaults, file: StaticString = #filePath,
     return try JSONDecoder().decode(DailyFocus.self, from: data)
 }
 
+/// Phase lengths are read from the standard store, not the timer's suite.
+/// Put the key back afterwards so later tests still see the registered default.
+@MainActor
+private func withDefault(_ key: String, _ value: Int, _ body: @MainActor () -> Void) {
+    let previous = UserDefaults.standard.object(forKey: key)
+    UserDefaults.standard.set(value, forKey: key)
+    defer {
+        if let previous {
+            UserDefaults.standard.set(previous, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+    body()
+}
+
 /// Posted on the main thread, where `NSCalendarDayChanged` is delivered, so the timer's observer runs before this returns.
 private func postDayChange() {
     let post = { NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil) }
@@ -541,6 +557,74 @@ final class SessionStartTests: XCTestCase {
         timer.toggle()
         XCTAssertEqual(starts, 2)
         timer.pause()
+    }
+}
+
+/// Settings steppers re-read the idle session. Only the stepper for the phase
+/// on screen may replace a +/− nudge; a running or paused session is left alone.
+final class IdleDurationRefreshTests: XCTestCase {
+    @MainActor
+    func testDifferentPhaseStepperKeepsAnIdleNudge() {
+        let timer = makeTimer(IsolatedDefaults())
+        timer.select(.shortBreak)
+        let start = timer.duration
+        timer.adjust(minutes: 5)
+        XCTAssertEqual(timer.duration, start + 5 * 60)
+        timer.refreshIdleDuration(for: .focus)
+        timer.refreshIdleDuration(for: .longBreak)
+        XCTAssertEqual(timer.duration, start + 5 * 60)
+        XCTAssertEqual(timer.phase, .shortBreak)
+        XCTAssertEqual(timer.elapsed, 0)
+    }
+
+    @MainActor
+    func testMatchingPhaseStepperReplacesAnIdleNudge() {
+        let timer = makeTimer(IsolatedDefaults())
+        timer.select(.shortBreak)
+        timer.adjust(minutes: 5)
+        withDefault(Pref.short, 12) {
+            timer.refreshIdleDuration(for: .shortBreak)
+            XCTAssertEqual(timer.duration, 12 * 60)
+            XCTAssertEqual(timer.phase, .shortBreak)
+        }
+    }
+
+    @MainActor
+    func testFocusStepperUpdatesAnIdleTimerWithNoTask() {
+        let timer = makeTimer(IsolatedDefaults())
+        XCTAssertNil(timer.activeTaskID)
+        timer.adjust(minutes: 5)
+        withDefault(Pref.focus, 50) {
+            timer.refreshIdleDuration(for: .focus)
+            XCTAssertEqual(timer.duration, 50 * 60)
+        }
+    }
+
+    @MainActor
+    func testFocusStepperDoesNotOverrideTheTaskTimeBox() {
+        let timer = makeTimer(IsolatedDefaults())
+        timer.addTask("Write")
+        timer.setTaskMinutes(timer.tasks[0], 25)
+        timer.adjust(minutes: 5)
+        XCTAssertEqual(timer.tasks[0].minutes, 30)
+        withDefault(Pref.focus, 40) {
+            timer.refreshIdleDuration(for: .focus)
+            XCTAssertEqual(timer.tasks[0].minutes, 30)
+            XCTAssertEqual(timer.duration, 30 * 60)
+        }
+    }
+
+    @MainActor
+    func testPausedSessionKeepsItsLength() {
+        let timer = makeTimer(IsolatedDefaults())
+        timer.pose(duration: 25 * 60, elapsed: 60, running: false, label: "")
+        XCTAssertTrue(timer.isActive)
+        XCTAssertFalse(timer.isRunning)
+        withDefault(Pref.focus, 40) {
+            timer.refreshIdleDuration(for: .focus)
+            XCTAssertEqual(timer.duration, 25 * 60)
+            XCTAssertEqual(timer.elapsed, 60)
+        }
     }
 }
 

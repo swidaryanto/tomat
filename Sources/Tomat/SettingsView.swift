@@ -725,9 +725,9 @@ private struct TimerSection: View {
                 Text("Keep counting after zero instead of ending the session.")
             }
         }
-        .onChange(of: focus) { timer.refreshIdleDuration() }
-        .onChange(of: short) { timer.refreshIdleDuration() }
-        .onChange(of: long) { timer.refreshIdleDuration() }
+        .onChange(of: focus) { timer.refreshIdleDuration(for: .focus) }
+        .onChange(of: short) { timer.refreshIdleDuration(for: .shortBreak) }
+        .onChange(of: long) { timer.refreshIdleDuration(for: .longBreak) }
     }
 
     private func minutesStepper(_ title: String, systemImage: String, value: Binding<Int>,
