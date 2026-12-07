@@ -1,13 +1,8 @@
 // Shared primitives for the dotted 3D thought-orbs.
 //
-// Hand-transcribed from src/engine/core.ts. Every formula here must match
-// the TypeScript exactly — OrbGoldenTests compares this package's output
-// against spec/orbs-golden.json dot by dot, so a mistyped constant fails a
-// test rather than shipping as a subtly wrong animation.
-//
-// Doubles throughout, deliberately: the golden vectors come from JavaScript
-// numbers, which are IEEE-754 doubles. Using Float here would drift past the
-// 1e-4 tolerance on the trig-heavy modes.
+// Hand-transcribed from the thinking-orbs TypeScript engine (src/engine/core.ts).
+// Doubles throughout, deliberately: that engine uses JavaScript numbers, which
+// are IEEE-754 doubles. Using Float here would drift on the trig-heavy modes.
 
 import Foundation
 
@@ -124,10 +119,9 @@ func radiusScale(_ size: Double, pow p: Double) -> Double {
 /// radii to the mode's floor, and z-sort far→near into draw order.
 ///
 /// Sort note: JavaScript's Array.prototype.sort is stable (required since
-/// ES2019) and Swift's `sort` is NOT, so ties would be free to reorder and
-/// the golden comparison would fail on modes that emit co-planar dots
-/// (`shaping` puts every dot at z = 0). Sorting by index as a tiebreaker
-/// reproduces JS's stability exactly.
+/// ES2019) and Swift's `sort` is not, so ties would be free to reorder.
+/// Modes that emit co-planar dots (`shaping` puts every dot at z = 0) would
+/// flicker between frames. Sorting by index as a tiebreaker keeps that order.
 func finalizeFrame(_ dots: [OrbDot], _ lines: [OrbLine], rMin: Double = 0.3) -> OrbFrame {
     var visible: [OrbDot] = []
     visible.reserveCapacity(dots.count)
