@@ -156,9 +156,23 @@ struct FocusLayout: View {
         }
     }
 
-    /// The first open task after the one on the timer.
+    /// The unfinished task after the one on the timer. With none after it, the
+    /// first unfinished task earlier in the list — the same order finishing
+    /// this session moves to.
     private var upNext: String? {
-        timer.openTasks.first { $0.id != timer.activeTaskID }?.title
+        FocusQueue.upNextTitle(tasks: timer.tasks, activeID: timer.activeTaskID)
+    }
+}
+
+/// Which open task the focus strip names next. Order matches
+/// `PomodoroTimer`'s advance after the current task is finished.
+enum FocusQueue {
+    static func upNextTitle(tasks: [TaskItem], activeID: UUID?) -> String? {
+        guard let activeID, let start = tasks.firstIndex(where: { $0.id == activeID }) else {
+            return tasks.first { !$0.done }?.title
+        }
+        if let next = tasks[(start + 1)...].first(where: { !$0.done }) { return next.title }
+        return tasks[..<start].first(where: { !$0.done })?.title
     }
 }
 
