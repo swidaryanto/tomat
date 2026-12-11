@@ -48,11 +48,18 @@ Same toolchain as `./bundle.sh`. The suite covers the timer (phases, task handof
 
 ## Dev flags
 
-Render the UI to PNGs without clicking around. Neither flag touches your saved settings or tasks.
+Render the UI to PNGs without clicking around. `./bundle.sh` keeps these flags (`-DDEV_TOOLS`); the App Store build leaves them out. Each one takes a directory, writes into it, and quits. They leave saved settings and tasks alone, except `--music-debug`, which turns Focus music on in your settings so the player starts the way a running timer does.
 
-```sh
-build/Tomat.app/Contents/MacOS/Tomat --snapshot <dir>           # every theme × {tasks, focus}, theme grid, mini strips
+```shbuild/Tomat.app/Contents/MacOS/Tomat --snapshot <dir>           # every theme × {tasks, focus}, theme grid, mini strips
 build/Tomat.app/Contents/MacOS/Tomat --settings-snapshot <dir>  # each Settings page, light and dark
+build/Tomat.app/Contents/MacOS/Tomat --notch-snapshot <dir>     # each pulse style, timer and music, on Graphite, Midnight, and Stopwatch
+build/Tomat.app/Contents/MacOS/Tomat --pulse-clip <dir>         # Wave, Glow, and Liquid, 30 fps for 5s, six themes stacked
+build/Tomat.app/Contents/MacOS/Tomat --pulse-check <dir>        # 3s at 1× and 0.25× on Graphite and Graphite Light (default: Liquid)
+build/Tomat.app/Contents/MacOS/Tomat --orb-clip <dir>           # Orb and Dots on Graphite, 30 fps for 3s, at 1× and 0.25×
+build/Tomat.app/Contents/MacOS/Tomat --beam-clip <dir>          # border beam on every theme, 30 fps for 9s
+build/Tomat.app/Contents/MacOS/Tomat --button-clip <dir>        # every button style, round and pill, 30 fps for 5s
+build/Tomat.app/Contents/MacOS/Tomat --music-debug <dir>        # play Focus music and log the player every 3s for 45s
+build/Tomat.app/Contents/MacOS/Tomat --concepts <dir>           # static icon mock-ups; nothing here is wired to the app
 ```
 
 The snapshot has no title bar, so the ••• menu appears to overlap the device's top-right corner. In the real window it sits in the title bar.
