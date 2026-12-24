@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Generate Tomat's app icon and menu bar template.
 
-Layout is the one the owner approved (macOS squircle, pilot light top-left,
-arched VU, three knobs). Materials match Midnight in Sources/Tomat:
+Layout is the one the owner approved (full-bleed Midnight amp, pilot light
+top-left, arched VU, three knobs). macOS 26 applies the squircle mask, so the
+artwork fills the canvas edge to edge with no transparent margin and no
+pre-baked inner squircle. Materials match Midnight in Sources/Tomat:
 
   body     Theme.midnight.frame     #131313 tolex, a little lighter at the top
-  bevel    RimAndBevel              light from the left, then a black rim
   brass    Brass.light/mid/deep     #FADE99 #D4A85C #805C26, mark #452E0F
   jewel    Theme.midnight.alarm     #DB241F
   face     Radio dial glass         #FFF7DB → #F5E4BA
@@ -23,6 +24,7 @@ Needs cairosvg and Pillow.
 import math
 import struct
 import sys
+from io import BytesIO
 from pathlib import Path
 
 import cairosvg
@@ -32,8 +34,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 APPICON = ROOT / "App" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset"
 
-# Owner's grid: 1024 drawing scaled onto the macOS icon margin.
-OX, OY, SCALE = 91.8, 91.8, 0.82
+# Full-bleed canvas: macOS 26 masks the icon, so the drawing is not inset.
+OX, OY, SCALE = 0.0, 0.0, 1.0
 
 
 def squircle(cx, cy, h, n=5.0, steps=180):
@@ -228,12 +230,9 @@ def icon_svg(small, out_px):
         f'<clipPath id="faceclip"><path d="{face}"/></clipPath>',
         "</defs>",
         f'<g transform="translate({OX},{OY}) scale({SCALE})">',
-        f'<use href="#sq" fill="#000" opacity="0.50" transform="translate(0 18)" filter="url(#ground)"/>',
-        '<use href="#sq" fill="url(#body)"/>',
-        '<g clip-path="url(#sqclip)">',
+        '<rect x="-200" y="-200" width="1424" height="1424" fill="url(#body)"/>',
+        "<g>",
         grain(640 if small else 1100),
-        '<use href="#sq" fill="none" stroke="url(#bevel)" stroke-width="26"/>',
-        '<use href="#sq" fill="none" stroke="#000" stroke-width="8"/>',
         "</g>",
         f'<path d="{bezel}" fill="url(#bez)"/>',
         f'<path d="{face}" fill="url(#face)"/>',
@@ -302,7 +301,8 @@ def write_icns(png_bytes):
 
 
 def is_red(px):
-    r, g, b, a = px
+    r, g, b = px[:3]
+    a = px[3] if len(px) > 3 else 255
     return a > 200 and r > 160 and g < 120 and r > b + 30 and r > g + 40
 
 
@@ -311,14 +311,15 @@ def glow_fades(path):
     im = Image.open(path).convert("RGBA")
     if im.size != (1024, 1024):
         sys.exit(f"{path.name} is {im.size}, expected 1024")
-    # Full-icon jewel center and glow radius, after the icon margin transform.
+    # Full-icon jewel center and glow radius on the full-bleed canvas.
     cx = OX + 161.5 * SCALE
     cy = OY + 178.5 * SCALE
     glow_r = 120 * SCALE
     y = int(round(cy))
     # Sample to the right of the jewel, across black tolex, out past the glow.
+    # Start outside the 113pt jewel so the hard jewel edge is not counted.
     samples = []
-    for dist in range(52, int(glow_r) + 24):
+    for dist in range(64, int(glow_r) + 24):
         x = int(round(cx + dist))
         r, g, b, a = im.getpixel((x, y))
         samples.append((dist, r, g, b, a))
@@ -337,6 +338,20 @@ def glow_fades(path):
     print(f"glow fade {path.name}: red {inner} → {edge} → {beyond}, max step {max(cliffs)}")
 
 
+def opaque_full_bleed(im, name, size):
+    if im.size != (size, size):
+        sys.exit(f"{name} is {im.size}, expected {size}x{size}")
+    rgba = im.convert("RGBA")
+    alpha = rgba.getextrema()[3]
+    if alpha != (255, 255):
+        sys.exit(f"{name} is not opaque (alpha {alpha})")
+    # Corners must be the Midnight body, not a transparent or padded margin.
+    for xy in ((0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1)):
+        r, g, b, a = rgba.getpixel(xy)
+        if a != 255 or max(r, g, b) > 40:
+            sys.exit(f"{name} corner {xy} is {(r, g, b, a)}, expected opaque Midnight body")
+
+
 def validate(png_bytes):
     glow_fades(APPICON / "icon_512x512@2x.png")
     icon16 = Image.open(APPICON / "icon_16x16.png")
@@ -345,10 +360,30 @@ def validate(png_bytes):
     needle = [p for p in reds if p[1] >= 6]
     if len(jewel) < 1 or len(needle) < 2:
         sys.exit(f"16px icon lost the jewel or the needle (jewel {len(jewel)} needle {len(needle)})")
+    icon32 = Image.open(APPICON / "icon_32x32.png")
+    reds32 = [(x, y) for y in range(32) for x in range(32) if is_red(icon32.getpixel((x, y)))]
+    jewel32 = [p for p in reds32 if p[1] < 12]
+    needle32 = [p for p in reds32 if p[1] >= 12]
+    if len(jewel32) < 2 or len(needle32) < 4:
+        sys.exit(f"32px icon lost the jewel or the needle (jewel {len(jewel32)} needle {len(needle32)})")
     icon128 = Image.open(APPICON / "icon_128x128.png")
     reds = [(x, y) for y in range(128) for x in range(128) if is_red(icon128.getpixel((x, y)))]
     if not any(y > 40 for _, y in reds):
         sys.exit("128px icon has no needle below the jewel")
+    expected = {
+        "icon_16x16.png": 16,
+        "icon_16x16@2x.png": 32,
+        "icon_32x32.png": 32,
+        "icon_32x32@2x.png": 64,
+        "icon_128x128.png": 128,
+        "icon_128x128@2x.png": 256,
+        "icon_256x256.png": 256,
+        "icon_256x256@2x.png": 512,
+        "icon_512x512.png": 512,
+        "icon_512x512@2x.png": 1024,
+    }
+    for name, size in expected.items():
+        opaque_full_bleed(Image.open(APPICON / name), name, size)
     for name, size in (("menubarTemplate.png", 18), ("menubarTemplate@2x.png", 36)):
         im = Image.open(HERE / name)
         if im.size != (size, size):
@@ -360,6 +395,18 @@ def validate(png_bytes):
     if icns[:4] != b"icns":
         sys.exit("icns missing magic")
     # Walk chunks and confirm each declared size is a PNG we packed.
+    expected_chunks = {
+        "icp4": 16,
+        "icp5": 32,
+        "ic11": 32,
+        "ic12": 64,
+        "ic07": 128,
+        "ic13": 256,
+        "ic08": 256,
+        "ic14": 512,
+        "ic09": 512,
+        "ic10": 1024,
+    }
     off = 8
     seen = []
     while off + 8 <= len(icns):
@@ -368,11 +415,15 @@ def validate(png_bytes):
         payload = icns[off + 8 : off + ln]
         if payload[:8] != b"\x89PNG\r\n\x1a\n":
             sys.exit(f"icns chunk {kind!r} is not a PNG")
-        seen.append(kind.decode())
+        label = kind.decode()
+        if label not in expected_chunks:
+            sys.exit(f"unexpected icns chunk {label}")
+        opaque_full_bleed(Image.open(BytesIO(payload)), f"icns {label}", expected_chunks[label])
+        seen.append(label)
         off += ln
-    if off != len(icns) or len(seen) != 10:
+    if off != len(icns) or seen != list(expected_chunks):
         sys.exit(f"icns length mismatch, chunks {seen}")
-    print("validated", "16px needle", len(needle), "icns", seen)
+    print("validated", "16px needle", len(needle), "32px needle", len(needle32), "icns", seen)
 
 
 def build():
@@ -394,7 +445,7 @@ def build():
             dest = APPICON / name
             render_svg(svg, dest, px)
             im = Image.open(dest)
-            if im.size != (px, px) or im.mode != "RGBA":
+            if im.size != (px, px) or im.mode not in ("RGB", "RGBA"):
                 sys.exit(f"{name} is {im.size} {im.mode}")
             png_bytes[px] = dest.read_bytes()
             print(f"{name:24} {px:4}px  {dest.stat().st_size:7} bytes")
